@@ -198,29 +198,44 @@ test("search lists each matching note with its line; clicking one brings it into
   writeNotes({
     "2020-01-01": "# 2020-01-01\n\n- 09:00 a kangaroo sighting\n",
     "Research #1": "# Research #1\n\n- kangaroo facts\n",
+    Budget: "- R&D budget\n",
     Other: "nothing here\n",
   });
   serveFresh();
+  // Record which elements are asked to scroll into view (happy-dom does not scroll).
+  const scrolled: Element[] = [];
+  const realScroll = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = function (this: Element) {
+    scrolled.push(this);
+  };
 
-  await search("kangaroo");
-  expect(resultButtons().map((b) => b.textContent).sort()).toEqual([
-    "2020-01-01 - 09:00 a kangaroo sighting",
-    "Research #1 - kangaroo facts",
-  ]);
-  expect(oldOpened()).toBe(0); // listing results opens nothing
+  try {
+    await search("R&D"); // a query that must be URL-encoded: unencoded, it would search for "R"
+    expect(resultIds()).toEqual(["Budget"]);
 
-  await click(resultFor("2020-01-01"));
-  expect(heading()).toBe("2020-01-01");
-  expect(document.activeElement).toBe(container.querySelector("h2")); // focused, so the browser scrolls to it
-  expect(oldOpened()).toBe(1);
+    await search("kangaroo");
+    expect(resultButtons().map((b) => b.textContent).sort()).toEqual([
+      "2020-01-01 - 09:00 a kangaroo sighting",
+      "Research #1 - kangaroo facts",
+    ]);
+    expect(oldOpened()).toBe(0); // listing results opens nothing
 
-  await click(resultFor("Research #1")); // a name that must be URL-encoded
-  expect(heading()).toBe("Research #1");
-  expect(container.querySelector("pre")?.textContent).toBe("# Research #1\n\n- kangaroo facts\n");
-  expect(oldOpened()).toBe(1);
+    await click(resultFor("2020-01-01"));
+    expect(heading()).toBe("2020-01-01");
+    expect(document.activeElement).toBe(container.querySelector("h2"));
+    expect(scrolled).toEqual([container.querySelector("h2")!]); // brought into view above a long result list
+    expect(oldOpened()).toBe(1);
 
-  await click([...container.querySelectorAll("button")].find((b) => b.textContent === "Back to today")!);
-  expect(heading()).not.toBe("Research #1");
+    await click(resultFor("Research #1")); // a name that must be URL-encoded
+    expect(heading()).toBe("Research #1");
+    expect(container.querySelector("pre")?.textContent).toBe("# Research #1\n\n- kangaroo facts\n");
+    expect(oldOpened()).toBe(1);
+
+    await click([...container.querySelectorAll("button")].find((b) => b.textContent === "Back to today")!);
+    expect(heading()).not.toBe("Research #1");
+  } finally {
+    Element.prototype.scrollIntoView = realScroll;
+  }
 });
 
 test("a capture closes the open note and joins the results of the search on screen", async () => {
