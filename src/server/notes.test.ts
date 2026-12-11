@@ -2,7 +2,20 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:te
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { appendCapture, isOld, listNoteIds, noteCreatedDate, notePreview, pickResurfaced, readDailyNote, readNote } from "./notes";
+import {
+  appendCapture,
+  appendToNote,
+  extractWikiLinks,
+  isOld,
+  listNoteIds,
+  noteCreatedDate,
+  notePreview,
+  openOrCreateTitledNote,
+  pickResurfaced,
+  readDailyNote,
+  readNote,
+  sanitizeNoteTitle,
+} from "./notes";
 
 // A zone where 23:30 local on Jan 1 is already Jan 2 in UTC, so a UTC date would fail these tests.
 let savedTz: string | undefined;
@@ -133,4 +146,25 @@ test("pickResurfaced returns up to 3 notes, stays identical on the same day, and
   expect(pickResurfaced([], "2026-02-01", 3)).toEqual([]);
   expect(notePreview("# 2026-01-01\n\n- 09:00 first thought\n- 10:00 second\n")).toBe("- 09:00 first thought");
   expect(notePreview("# Empty Note\n")).toBe("# Empty Note");
+});
+
+test("sanitizeNoteTitle, extractWikiLinks, openOrCreateTitledNote, and appendToNote handle cross-platform links safely", () => {
+  expect(sanitizeNoteTitle("Some Title")).toBe("Some Title");
+  expect(sanitizeNoteTitle('A/B: C? "D"')).toBe("A-B- C- -D-");
+  expect(sanitizeNoteTitle("...")).toBeNull();
+  expect(sanitizeNoteTitle("CON")).toBe("CON-note");
+  expect(extractWikiLinks("See [[Alpha]] and [[Beta/Gamma]] and [[Alpha]]")).toEqual(["Alpha", "Beta-Gamma"]);
+
+  const first = openOrCreateTitledNote(dir, "Some Title")!;
+  expect(first.created).toBe(true);
+  expect(first.note).toEqual({ id: "Some Title", content: "# Some Title\n\n" });
+
+  const appended = appendToNote(dir, "Some Title", "a linked thought", new Date(2026, 0, 5, 14, 30))!;
+  expect(appended.content).toBe("# Some Title\n\n- 14:30 a linked thought\n");
+
+  const second = openOrCreateTitledNote(dir, "Some Title")!;
+  expect(second.created).toBe(false);
+  expect(second.note.content).toBe("# Some Title\n\n- 14:30 a linked thought\n"); // never overwritten
+
+  expect(appendToNote(dir, "../escape", "bad")).toBeNull();
 });

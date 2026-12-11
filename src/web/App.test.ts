@@ -392,3 +392,28 @@ test("home screen shows 3 resurfaced old notes, says so when fewer exist, and op
     setSystemTime();
   }
 });
+
+test("[[Some Title]] renders as a clickable link that creates and opens the note with backlinks, and allows capturing into it", async () => {
+  type("Check out [[Vector Search]] today");
+  await pressEnter();
+  await settle();
+
+  const linkBtn = container.querySelector('[data-wikilink="Vector Search"]') as HTMLButtonElement;
+  expect(linkBtn).toBeTruthy();
+  await click(linkBtn);
+
+  expect(heading()).toBe("Vector Search");
+  const backlinksEl = container.querySelector('[aria-label="Backlinks"]');
+  expect(backlinksEl?.textContent).toContain("Backlinks");
+  const backlinkBtn = container.querySelector("[data-backlink-id]") as HTMLButtonElement;
+  expect(backlinkBtn).toBeTruthy();
+
+  const noteInput = document.getElementById("note-capture") as HTMLInputElement;
+  expect(noteInput).toBeTruthy();
+  type("sqlite-vec is fast", noteInput);
+  await act(async () => {
+    noteInput.form!.requestSubmit();
+  });
+  await settle();
+  expect(container.querySelector("pre")?.textContent).toContain("sqlite-vec is fast");
+});

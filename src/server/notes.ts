@@ -75,6 +75,69 @@ export function readNote(dataDir: string, id: string): Note | null {
   return { id, content: readFileSync(join(dataDir, "notes", `${id}.md`), "utf8") };
 }
 
+const RESERVED_WINDOWS = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+
+// Maps a human [[Title]] into a file-safe note id across Windows, macOS, and Linux.
+// Invalid filename characters become `-`; returns null if nothing usable remains.
+export function sanitizeNoteTitle(raw: string): string | null {
+  const trimmed = raw.replace(/[\r\n]+/g, " ").trim();
+  if (trimmed === "") return null;
+  const cleaned = trimmed
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, "-")
+    .replace(/\.+$/g, "")
+    .trim();
+  if (cleaned === "" || cleaned === "." || cleaned === "..") return null;
+  if (RESERVED_WINDOWS.test(cleaned)) return `${cleaned}-note`;
+  return cleaned;
+}
+
+// Unique sanitized note ids linked via [[Title]] in markdown text.
+export function extractWikiLinks(content: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const re = /\[\[([^\[\]\r\n]+)\]\]/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(content)) !== null) {
+    const target = sanitizeNoteTitle(m[1]!);
+    if (target !== null && !seen.has(target)) {
+      seen.add(target);
+      out.push(target);
+    }
+  }
+  return out;
+}
+
+// Opens a titled note by [[Title]], creating `<id>.md` with `# <title>\n\n` if it doesn't exist yet.
+// Uses create-only `wx`, so an existing note is never overwritten.
+export function openOrCreateTitledNote(dataDir: string, rawTitle: string): { note: Note; created: boolean } | null {
+  const id = sanitizeNoteTitle(rawTitle);
+  if (id === null) return null;
+  const headingTitle = rawTitle.replace(/[\r\n]+/g, " ").trim();
+  const dir = join(dataDir, "notes");
+  mkdirSync(dir, { recursive: true });
+  const existing = readNote(dataDir, id);
+  if (existing !== null) return { note: existing, created: false };
+  const path = join(dir, `${id}.md`);
+  let created = false;
+  try {
+    writeFileSync(path, `# ${headingTitle}\n\n`, { flag: "wx" });
+    created = true;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+  }
+  return { note: { id, content: readFileSync(path, "utf8") }, created };
+}
+
+// Appends `- HH:MM <text>` to an existing listed note. Refuses unknown/unsafe ids.
+export function appendToNote(dataDir: string, id: string, raw: unknown, at = new Date()): Note | null {
+  const text = normalizeCapture(raw);
+  if (text === null) return null;
+  if (!listNoteIds(dataDir).includes(id)) return null;
+  const path = join(dataDir, "notes", `${id}.md`);
+  appendFileSync(path, `- ${localTime(at)} ${text}\n`);
+  return { id, content: readFileSync(path, "utf8") };
+}
+
 // A note's created date, YYYY-MM-DD: a daily note's is the real date in its name. Any other note has
 // none (so it is never old) until Phase 4 records titled notes' created dates in SQLite and extends this.
 export function noteCreatedDate(id: string): string | null {

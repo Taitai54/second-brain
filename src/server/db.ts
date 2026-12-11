@@ -39,6 +39,18 @@ export function openDb(path: string): Database {
     text TEXT NOT NULL
   );`);
   db.exec("CREATE INDEX IF NOT EXISTS note_lines_note ON note_lines(note_id);");
+  // First-created local date for titled notes (daily notes derive theirs from their filename).
+  db.exec(`CREATE TABLE IF NOT EXISTS note_meta (
+    note_id TEXT PRIMARY KEY,
+    created_date TEXT NOT NULL
+  );`);
+  // Derived [[link]] graph rebuilt from markdown files on start and updated on writes.
+  db.exec(`CREATE TABLE IF NOT EXISTS note_links (
+    from_id TEXT NOT NULL,
+    to_id TEXT NOT NULL,
+    PRIMARY KEY (from_id, to_id)
+  );`);
+  db.exec("CREATE INDEX IF NOT EXISTS note_links_to ON note_links(to_id);");
   return db;
 }
 
@@ -113,4 +125,36 @@ export function searchNotes(db: Database, query: string): { id: string; line: st
       const { id, line } = r as { id: string; line: string };
       return { id, line };
     });
+}
+
+export function recordNoteCreated(db: Database, noteId: string, createdDate: string): void {
+  db.query("INSERT OR IGNORE INTO note_meta (note_id, created_date) VALUES (?, ?)").run(noteId, createdDate);
+}
+
+export function getNoteCreatedDate(db: Database, noteId: string): string | null {
+  const row = db.query("SELECT created_date FROM note_meta WHERE note_id = ?").get(noteId) as { created_date: string } | null;
+  return row?.created_date ?? null;
+}
+
+export function indexNoteLinks(db: Database, fromId: string, targets: readonly string[]): void {
+  const insert = db.query("INSERT OR IGNORE INTO note_links (from_id, to_id) VALUES (?, ?)");
+  db.transaction(() => {
+    db.query("DELETE FROM note_links WHERE from_id = ?").run(fromId);
+    for (const toId of targets) {
+      if (toId !== fromId) insert.run(fromId, toId);
+    }
+  })();
+}
+
+export function rebuildNoteLinks(db: Database, entries: readonly { id: string; links: readonly string[] }[]): void {
+  db.transaction(() => {
+    db.exec("DELETE FROM note_links");
+    for (const entry of entries) indexNoteLinks(db, entry.id, entry.links);
+  })();
+}
+
+export function getBacklinks(db: Database, noteId: string): string[] {
+  return (
+    db.query("SELECT from_id FROM note_links WHERE to_id = ? ORDER BY from_id DESC").all(noteId) as { from_id: string }[]
+  ).map((r) => r.from_id);
 }

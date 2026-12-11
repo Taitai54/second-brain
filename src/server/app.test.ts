@@ -290,3 +290,40 @@ test("resurface returns 3 old notes seeded by local date, stable across restarts
     setSystemTime();
   }
 });
+
+test("following a [[Title]] link creates an empty note, records backlinks, tracks created date, and supports capturing into an open note", async () => {
+  setSystemTime(new Date(2026, 0, 1, 10, 0));
+  try {
+    const app = createApp(db, dir);
+    expect((await capture(app, "Read about [[RAG Systems]]")).status).toBe(201);
+
+    const linkRes = await app.request("/api/notes/link", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ title: "RAG Systems" }),
+    });
+    expect(linkRes.status).toBe(201);
+    const linked = (await linkRes.json()) as { id: string; content: string; created: boolean; backlinks: string[] };
+    expect(linked.id).toBe("RAG Systems");
+    expect(linked.created).toBe(true);
+    expect(linked.content).toBe("# RAG Systems\n\n");
+    expect(linked.backlinks).toEqual(["2026-01-01"]);
+
+    // Capture directly into the open titled note
+    const capInto = await app.request("/api/captures", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: "hybrid search beats vector alone", noteId: "RAG Systems" }),
+    });
+    expect(capInto.status).toBe(201);
+    expect(((await capInto.json()) as { content: string }).content).toContain("hybrid search beats vector alone");
+    expect(countEvents(db)[EVENT_TYPES.captured]).toBe(2);
+
+    // 10 days later, opening that titled note counts as old_opened
+    setSystemTime(new Date(2026, 0, 11, 10, 0));
+    expect((await app.request("/api/notes/RAG%20Systems")).status).toBe(200);
+    expect(oldOpened()).toBe(1);
+  } finally {
+    setSystemTime();
+  }
+});

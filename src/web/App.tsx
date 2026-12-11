@@ -15,6 +15,31 @@ type Found = { q: string } & ({ results: SearchResult[] } | { error: string });
 
 const fullWidth = { display: "block", width: "100%", boxSizing: "border-box", padding: "0.5rem", marginTop: "0.25rem" } as const;
 const noteText = { whiteSpace: "pre-wrap", overflowWrap: "anywhere", fontFamily: "inherit" } as const;
+const linkButton = {
+  display: "inline",
+  padding: 0,
+  border: "none",
+  background: "none",
+  color: "#0b57d0",
+  textDecoration: "underline",
+  cursor: "pointer",
+  font: "inherit",
+} as const;
+
+function renderWithLinks(content: string, onFollow: (title: string) => void) {
+  const parts = content.split(/(\[\[[^\[\]\r\n]+\]\])/g);
+  return parts.map((part, i) => {
+    if (part.startsWith("[[") && part.endsWith("]]") && part.length > 4) {
+      const title = part.slice(2, -2);
+      return (
+        <button key={i} type="button" data-wikilink={title} onClick={() => onFollow(title)} style={linkButton}>
+          {part}
+        </button>
+      );
+    }
+    return part;
+  });
+}
 
 // The home screen: the capture box, search, and today's daily note or the note opened from a result.
 // Press `n` to capture, Enter to save.
@@ -27,6 +52,9 @@ export function App() {
   const [query, setQuery] = useState("");
   const [found, setFound] = useState<Found | null>(null);
   const [open, setOpen] = useState<Note | null>(null);
+  const [backlinks, setBacklinks] = useState<string[]>([]);
+  const [noteCapture, setNoteCapture] = useState("");
+  const [noteSaving, setNoteSaving] = useState(false);
   const [resurfaced, setResurfaced] = useState<ResurfacedResponse | null>(null);
   const openHeading = useRef<HTMLHeadingElement>(null);
   // Each open takes a number; only the latest one's answer reaches the screen.
@@ -112,6 +140,26 @@ export function App() {
     openHeading.current?.scrollIntoView({ block: "start" });
   }, [open]);
 
+  // Load backlinks whenever the visible note (open note or today's note) changes.
+  const activeNoteId = open?.id ?? note?.date ?? null;
+  useEffect(() => {
+    if (!activeNoteId) {
+      setBacklinks([]);
+      return;
+    }
+    let latest = true;
+    fetch(`/api/notes/${encodeURIComponent(activeNoteId)}/backlinks`)
+      .then(async (res) => {
+        if (!res.ok) return;
+        const data = (await res.json()) as { backlinks: string[] };
+        if (latest) setBacklinks(data.backlinks);
+      })
+      .catch(() => {});
+    return () => {
+      latest = false;
+    };
+  }, [activeNoteId, note, open]);
+
   async function openNote(id: string) {
     const seq = ++openSeq.current;
     try {
@@ -120,10 +168,59 @@ export function App() {
       const opened = (await res.json()) as Note;
       if (seq === openSeq.current) {
         setOpen(opened);
+        setNoteCapture("");
         setError(null);
       }
     } catch (err) {
       if (seq === openSeq.current) setError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function followLink(title: string) {
+    const seq = ++openSeq.current;
+    try {
+      const res = await fetch("/api/notes/link", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ title }),
+      });
+      if (!res.ok) throw new Error(await errorFrom(res));
+      const data = (await res.json()) as Note & { backlinks: string[] };
+      if (seq === openSeq.current) {
+        setOpen({ id: data.id, content: data.content });
+        setBacklinks(data.backlinks);
+        setNoteCapture("");
+        setError(null);
+      }
+    } catch (err) {
+      if (seq === openSeq.current) setError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function submitToOpenNote(e: FormEvent) {
+    e.preventDefault();
+    if (!open || noteSaving) return;
+    setNoteSaving(true);
+    try {
+      const res = await fetch("/api/captures", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ text: noteCapture, noteId: open.id }),
+      });
+      if (!res.ok) {
+        setError(await errorFrom(res));
+        return;
+      }
+      const saved = (await res.json()) as { id?: string; date: string; content: string };
+      const savedId = saved.id ?? saved.date;
+      setOpen({ id: savedId, content: saved.content });
+      if (note && savedId === note.date) setNote({ date: note.date, content: saved.content });
+      setNoteCapture("");
+      setError(null);
+    } catch (err) {
+      setError(`Could not save: ${err instanceof Error ? err.message : err}`);
+    } finally {
+      setNoteSaving(false);
     }
   }
 
@@ -171,7 +268,38 @@ export function App() {
           <h2 ref={openHeading} tabIndex={-1}>
             {open.id}
           </h2>
-          <pre style={noteText}>{open.content}</pre>
+          <pre style={noteText}>{renderWithLinks(open.content, (t) => void followLink(t))}</pre>
+          <form onSubmit={submitToOpenNote} style={{ marginTop: "0.75rem", marginBottom: "0.75rem" }}>
+            <label htmlFor="note-capture">Add to {open.id}</label>
+            <input
+              id="note-capture"
+              value={noteCapture}
+              onChange={(e) => setNoteCapture(e.target.value)}
+              readOnly={noteSaving}
+              placeholder={`Append a line to ${open.id}, Enter to save`}
+              autoComplete="off"
+              style={fullWidth}
+            />
+          </form>
+          {backlinks.length > 0 && (
+            <div aria-label="Backlinks" style={{ marginTop: "1rem", marginBottom: "1rem" }}>
+              <h3>Backlinks</h3>
+              <div role="list" style={{ display: "flex", flexDirection: "column", gap: "0.25rem" }}>
+                {backlinks.map((fromId) => (
+                  <div key={fromId} role="listitem">
+                    <button
+                      type="button"
+                      data-backlink-id={fromId}
+                      onClick={() => void openNote(fromId)}
+                      style={{ ...fullWidth, textAlign: "left" }}
+                    >
+                      {fromId}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
           <button
             type="button"
             onClick={() => {
@@ -188,7 +316,26 @@ export function App() {
           {note.content === "" ? (
             <p>Nothing captured today yet.</p>
           ) : (
-            <pre style={noteText}>{note.content}</pre>
+            <pre style={noteText}>{renderWithLinks(note.content, (t) => void followLink(t))}</pre>
+          )}
+          {backlinks.length > 0 && (
+            <div aria-label="Backlinks" style={{ marginTop: "1rem" }}>
+              <h3>Backlinks</h3>
+              <div role="list" style={{ display: "flex", flexDirection: "column", gap: "0.25rem" }}>
+                {backlinks.map((fromId) => (
+                  <div key={fromId} role="listitem">
+                    <button
+                      type="button"
+                      data-backlink-id={fromId}
+                      onClick={() => void openNote(fromId)}
+                      style={{ ...fullWidth, textAlign: "left" }}
+                    >
+                      {fromId}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
           )}
         </section>
       )}
