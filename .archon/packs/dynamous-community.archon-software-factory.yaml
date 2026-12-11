@@ -34,3 +34,5 @@ settings:
 
   # The command that proves a change: the same one CI runs, after installing dependencies.
   validate_command: bun install && bun run check
+  # Keep split pieces inside Archon only instead of filing a GitHub issue per piece.
+  member_issues: off
