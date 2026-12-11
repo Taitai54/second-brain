@@ -190,6 +190,40 @@ test("typing in search lists each matching note with its line; opening one shows
   const back = [...container.querySelectorAll("button")].find((b) => b.textContent === "Back to today")!;
   act(() => back.click());
   expect(container.querySelector("h2")?.textContent).not.toBe("Ideas");
+
+  await act(async () => resultButtons()[0]!.click());
+  await settle();
+  type("a capture while Ideas is open");
+  await submit();
+  expect(container.querySelector("h2")?.textContent).not.toBe("Ideas"); // today's note, where the thought went
+  expect(container.querySelector("pre")?.textContent).toContain("a capture while Ideas is open");
+});
+
+test("the screen ends on the note clicked last, whatever order the opens answer in", async () => {
+  mkdirSync(join(dir, "notes"));
+  writeFileSync(join(dir, "notes", "A.md"), "apple\n");
+  writeFileSync(join(dir, "notes", "B.md"), "apricot\n");
+  const api = createApp(db, dir);
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  globalThis.fetch = (async (input: string, init?: RequestInit) => {
+    if (input === "/api/notes/A") await held; // the first open answers last
+    return api.request(input, init);
+  }) as typeof fetch;
+
+  type("ap", searchBox());
+  await settle();
+  const [b, a] = resultButtons(); // newest id first: B, then A
+  await act(async () => a!.click());
+  await act(async () => b!.click());
+  await settle();
+  expect(container.querySelector("h2")?.textContent).toBe("B");
+  await act(async () => {
+    release();
+    await held;
+  });
+  await settle();
+  expect(container.querySelector("h2")?.textContent).toBe("B");
 });
 
 test("a search with no match says so", async () => {
