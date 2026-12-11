@@ -51,6 +51,35 @@ export function openDb(path: string): Database {
     PRIMARY KEY (from_id, to_id)
   );`);
   db.exec("CREATE INDEX IF NOT EXISTS note_links_to ON note_links(to_id);");
+  // Release 2 (Notion sync): local mirror of shared Notion pages for <500ms search & daily resurfacing.
+  db.exec(`CREATE TABLE IF NOT EXISTS notion_pages (
+    notion_id TEXT PRIMARY KEY,
+    note_id TEXT NOT NULL UNIQUE,
+    title TEXT NOT NULL,
+    url TEXT NOT NULL,
+    created_date TEXT NOT NULL,
+    last_edited_time TEXT NOT NULL,
+    content TEXT NOT NULL
+  );`);
+  // Persistent outbound queue so local captures never wait on or lose data to Notion errors/rate limits.
+  db.exec(`CREATE TABLE IF NOT EXISTS notion_sync_queue (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    note_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    note_date TEXT NOT NULL,
+    text TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    created_at TEXT NOT NULL,
+    synced_at TEXT
+  );`);
+  db.exec("CREATE INDEX IF NOT EXISTS notion_sync_queue_status ON notion_sync_queue(status);");
+  db.exec(`CREATE TABLE IF NOT EXISTS notion_sync_state (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );`);
   return db;
 }
 
@@ -101,11 +130,13 @@ export function indexNote(db: Database, id: string, content: string): void {
   })();
 }
 
-// Rebuilds the whole search index from these notes. Events are untouched.
+// Rebuilds the whole search index from these notes (plus any cached Notion pages). Events are untouched.
 export function rebuildNoteIndex(db: Database, notes: { id: string; content: string }[]): void {
+  const cachedNotion = db.query("SELECT note_id AS id, content FROM notion_pages").all() as { id: string; content: string }[];
   db.transaction(() => {
     db.exec("DELETE FROM note_lines");
     for (const note of notes) indexNote(db, note.id, note.content);
+    for (const page of cachedNotion) indexNote(db, page.id, page.content);
   })();
 }
 
@@ -157,4 +188,125 @@ export function getBacklinks(db: Database, noteId: string): string[] {
   return (
     db.query("SELECT from_id FROM note_links WHERE to_id = ? ORDER BY from_id DESC").all(noteId) as { from_id: string }[]
   ).map((r) => r.from_id);
+}
+
+export type NotionPageRecord = {
+  notionId: string;
+  noteId: string;
+  title: string;
+  url: string;
+  createdDate: string;
+  lastEditedTime: string;
+  content: string;
+};
+
+export type NotionQueueKind = "append_daily" | "append_note" | "create_note";
+
+export type NotionQueueItem = {
+  id: number;
+  kind: NotionQueueKind;
+  note_id: string;
+  title: string;
+  note_date: string;
+  text: string;
+  status: string;
+  attempts: number;
+  last_error: string | null;
+};
+
+export type NotionSyncStatus = {
+  configured: boolean;
+  pending: number;
+  synced: number;
+  failed: number;
+  pageCount: number;
+  lastPullAt: string | null;
+  lastError: string | null;
+};
+
+export function upsertNotionPage(db: Database, page: NotionPageRecord): void {
+  db.query(
+    `INSERT INTO notion_pages (notion_id, note_id, title, url, created_date, last_edited_time, content)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(notion_id) DO UPDATE SET
+       title = excluded.title,
+       url = excluded.url,
+       created_date = excluded.created_date,
+       last_edited_time = excluded.last_edited_time,
+       content = excluded.content`,
+  ).run(page.notionId, page.noteId, page.title, page.url, page.createdDate, page.lastEditedTime, page.content);
+}
+
+export function getNotionPageByNoteId(db: Database, noteId: string): NotionPageRecord | null {
+  const row = db
+    .query(
+      "SELECT notion_id AS notionId, note_id AS noteId, title, url, created_date AS createdDate, last_edited_time AS lastEditedTime, content FROM notion_pages WHERE note_id = ?",
+    )
+    .get(noteId) as NotionPageRecord | null;
+  return row ?? null;
+}
+
+export function listNotionPages(db: Database): NotionPageRecord[] {
+  return db
+    .query(
+      "SELECT notion_id AS notionId, note_id AS noteId, title, url, created_date AS createdDate, last_edited_time AS lastEditedTime, content FROM notion_pages ORDER BY last_edited_time DESC",
+    )
+    .all() as NotionPageRecord[];
+}
+
+export function enqueueNotionSync(
+  db: Database,
+  item: { kind: NotionQueueKind; noteId: string; title: string; noteDate: string; text: string },
+  at = new Date(),
+): number {
+  const res = db
+    .query(
+      "INSERT INTO notion_sync_queue (kind, note_id, title, note_date, text, status, created_at) VALUES (?, ?, ?, ?, ?, 'pending', ?)",
+    )
+    .run(item.kind, item.noteId, item.title, item.noteDate, item.text, at.toISOString());
+  return Number(res.lastInsertRowid);
+}
+
+export function claimPendingNotionQueue(db: Database): NotionQueueItem[] {
+  return db
+    .query(
+      "SELECT id, kind, note_id, title, note_date, text, status, attempts, last_error FROM notion_sync_queue WHERE status IN ('pending', 'error') ORDER BY id ASC",
+    )
+    .all() as NotionQueueItem[];
+}
+
+export function markNotionQueueSynced(db: Database, id: number, at = new Date()): void {
+  db.query("UPDATE notion_sync_queue SET status = 'synced', attempts = attempts + 1, last_error = NULL, synced_at = ? WHERE id = ?").run(
+    at.toISOString(),
+    id,
+  );
+}
+
+export function markNotionQueueFailed(db: Database, id: number, error: string): void {
+  db.query("UPDATE notion_sync_queue SET status = 'error', attempts = attempts + 1, last_error = ? WHERE id = ?").run(error, id);
+}
+
+export function setNotionSyncState(db: Database, key: string, value: string): void {
+  db.query("INSERT INTO notion_sync_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
+}
+
+export function getNotionSyncState(db: Database, key: string): string | null {
+  const row = db.query("SELECT value FROM notion_sync_state WHERE key = ?").get(key) as { value: string } | null;
+  return row ? row.value : null;
+}
+
+export function getNotionSyncSummary(db: Database, configured: boolean): NotionSyncStatus {
+  const rows = db.query("SELECT status, COUNT(*) AS n FROM notion_sync_queue GROUP BY status").all() as { status: string; n: number }[];
+  let pending = 0;
+  let synced = 0;
+  let failed = 0;
+  for (const r of rows) {
+    if (r.status === "pending") pending = r.n;
+    else if (r.status === "synced") synced = r.n;
+    else if (r.status === "error") failed = r.n;
+  }
+  const pageCount = (db.query("SELECT COUNT(*) AS n FROM notion_pages").get() as { n: number }).n;
+  const lastPullAt = getNotionSyncState(db, "last_pull_at");
+  const rawErr = getNotionSyncState(db, "last_error");
+  return { configured, pending, synced, failed, pageCount, lastPullAt, lastError: rawErr && rawErr !== "" ? rawErr : null };
 }

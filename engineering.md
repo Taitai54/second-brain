@@ -10,6 +10,6 @@
 - **UI state follows the server:** after each request, update the screen from what the server returned (or a functional state update), never from a copy taken before the request, so two quick actions can't overwrite each other.
 - **Event and status names live in one list** (`EVENT_TYPES` in `src/server/db.ts`); code imports it rather than typing the strings.
 - **Secrets:** read from the environment; `.env.example` lists every variable with a fake value. The app needs none to start or to pass `bun run check`.
-- **No outside network calls** in this release. A change that adds one is out of scope.
+- **Outside network calls:** allowed only in `src/server/notion.ts` when `NOTION_API_KEY` and `NOTION_DATABASE_ID` are configured. Tests inject a fake Notion client so `bun run check` makes zero external network calls and needs no secrets.
 - **UI:** every screen works at 390 px wide; every action is reachable by keyboard; the capture key never fires while a text field has focus.
 - **Small changes:** one outcome per pull request.

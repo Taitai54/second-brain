@@ -417,3 +417,50 @@ test("[[Some Title]] renders as a clickable link that creates and opens the note
   await settle();
   expect(container.querySelector("pre")?.textContent).toContain("sqlite-vec is fast");
 });
+
+test("when Notion is configured, Sync now pulls Notion pages and opening one shows Open in Notion link", async () => {
+  const { createApp: makeApp } = await import("../server/app");
+  const fakeNotion = {
+    client: {
+      findDatabasePageByTitle: async () => null,
+      createDatabasePage: async () => ({ id: "p-1", url: "https://www.notion.so/p-1" }),
+      appendLineBlock: async () => {},
+      searchSharedPages: async () => [
+        {
+          notionId: "n-abc",
+          title: "Product Notes",
+          url: "https://www.notion.so/n-abc",
+          createdTime: "2025-01-01T10:00:00.000Z",
+          lastEditedTime: "2025-01-02T10:00:00.000Z",
+        },
+      ],
+      getPageBlocks: async () => [{ type: "paragraph", paragraph: { rich_text: [{ plain_text: "Synced from Notion workspace" }] } }],
+    },
+    databaseId: "db-test",
+  };
+  const api = makeApp(db, dir, { notion: fakeNotion });
+  globalThis.fetch = (async (url: string, init?: RequestInit) => api.request(url, init)) as typeof fetch;
+
+  const { createRoot } = await import("react-dom/client");
+  const { App } = await import("./App");
+  act(() => root.unmount());
+  root = createRoot(container);
+  await act(async () => root.render(createElement(App)));
+  await settle();
+
+  const bar = container.querySelector('[aria-label="Notion sync"]')!;
+  expect(bar.textContent).toContain("Notion:");
+  const syncBtn = bar.querySelector("button") as HTMLButtonElement;
+  await click(syncBtn);
+  expect(bar.textContent).toContain("Synced (1 page)");
+
+  await search("Synced from Notion");
+  expect(resultButtons()).toHaveLength(1);
+  expect(resultButtons()[0]!.textContent).toContain("Product Notes");
+  expect(resultButtons()[0]!.textContent).toContain("[Notion]");
+
+  await click(resultButtons()[0]!);
+  expect(heading()).toBe("Product Notes");
+  const link = container.querySelector('a[href="https://www.notion.so/n-abc"]');
+  expect(link?.textContent).toContain("Open in Notion");
+});

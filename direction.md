@@ -8,11 +8,13 @@ Second Brain is a local, single-user notes app for a developer who learns a lot 
 - Full-text search across every note.
 - A daily list of a few old notes, resurfaced without being asked.
 - Notes linked with [[double brackets]], with backlinks on each note.
+- Optional two-way Notion sync (Release 2): local captures and new notes push to a dedicated `Second Brain` Notion database asynchronously, while shared Notion pages sync into the local index for instant search, clean rereading, and daily resurfacing.
 
 ## It is not
 - An AI assistant. Asking questions of notes is a later release, and only with a key set.
 - An importer. Bringing in existing markdown files is a later release.
-- A multi-user or synced tool: no accounts, no sync, no sharing, no multi-device.
+- A multi-user or shared workspace tool: no accounts, no sharing, no team features.
+- An Obsidian vault dependency: local markdown files are an offline-first cache, while Notion is the optional human workspace.
 - An organizer: no folders, no tags, nothing to file or sort.
 - An editor. In-app writing is append-only; editing and deleting happen in a text editor.
 - A mobile app or a browser extension.

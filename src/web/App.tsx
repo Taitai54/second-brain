@@ -7,9 +7,19 @@ async function errorFrom(res: Response): Promise<string> {
   return typeof body?.error === "string" ? body.error : `Request failed (${res.status}).`;
 }
 
-type SearchResult = { id: string; line: string };
-type ResurfacedItem = { id: string; created: string; preview: string; source?: "local" | "notion"; url?: string };
+type SearchResult = { id: string; line: string; title?: string; source?: "local" | "notion"; url?: string };
+type OpenNote = Note & { title?: string; source?: "local" | "notion"; url?: string };
+type ResurfacedItem = { id: string; title?: string; created: string; preview: string; source?: "local" | "notion"; url?: string };
 type ResurfacedResponse = { date: string; totalOld: number; notes: ResurfacedItem[] };
+type NotionStatus = {
+  configured: boolean;
+  pending: number;
+  synced: number;
+  failed: number;
+  pageCount: number;
+  lastPullAt: string | null;
+  lastError: string | null;
+};
 // The answer to one query: its results, or why the search failed.
 type Found = { q: string } & ({ results: SearchResult[] } | { error: string });
 
@@ -51,14 +61,39 @@ export function App() {
   const inputRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const [found, setFound] = useState<Found | null>(null);
-  const [open, setOpen] = useState<Note | null>(null);
+  const [open, setOpen] = useState<OpenNote | null>(null);
   const [backlinks, setBacklinks] = useState<string[]>([]);
   const [noteCapture, setNoteCapture] = useState("");
   const [noteSaving, setNoteSaving] = useState(false);
+  const [showNewNote, setShowNewNote] = useState(false);
+  const [newTitle, setNewTitle] = useState("");
+  const [newBody, setNewBody] = useState("");
   const [resurfaced, setResurfaced] = useState<ResurfacedResponse | null>(null);
+  const [notionStatus, setNotionStatus] = useState<NotionStatus | null>(null);
+  const [syncingNotion, setSyncingNotion] = useState(false);
+  const [syncVersion, setSyncVersion] = useState(0);
   const openHeading = useRef<HTMLHeadingElement>(null);
   // Each open takes a number; only the latest one's answer reaches the screen.
   const openSeq = useRef(0);
+
+  async function refreshNotionStatus() {
+    try {
+      const res = await fetch("/api/notion/status");
+      if (res.ok) setNotionStatus((await res.json()) as NotionStatus);
+    } catch {
+      // ignore transient status poll failures
+    }
+  }
+
+  async function refreshResurfaced() {
+    try {
+      const res = await fetch("/api/resurface");
+      if (!res.ok) throw new Error(await errorFrom(res));
+      setResurfaced((await res.json()) as ResurfacedResponse);
+    } catch (e: unknown) {
+      setError(`Could not load resurfaced notes: ${e instanceof Error ? e.message : e}`);
+    }
+  }
 
   useEffect(() => {
     fetch("/api/today")
@@ -68,12 +103,8 @@ export function App() {
         setNote((current) => current ?? loaded); // a capture that answered first is newer
       })
       .catch((e: unknown) => setError(`Could not load today's note: ${e instanceof Error ? e.message : e}`));
-    fetch("/api/resurface")
-      .then(async (res) => {
-        if (!res.ok) throw new Error(await errorFrom(res));
-        setResurfaced((await res.json()) as ResurfacedResponse);
-      })
-      .catch((e: unknown) => setError(`Could not load resurfaced notes: ${e instanceof Error ? e.message : e}`));
+    void refreshResurfaced();
+    void refreshNotionStatus();
   }, []);
 
   useEffect(() => {
@@ -106,6 +137,7 @@ export function App() {
       setError(null);
       openSeq.current++;
       setOpen(null); // show today's note, where the thought went
+      if (notionStatus?.configured) void refreshNotionStatus();
     } catch (err) {
       setError(`Could not save: ${err instanceof Error ? err.message : err}`);
     } finally {
@@ -131,7 +163,7 @@ export function App() {
     return () => {
       latest = false;
     };
-  }, [query, note]);
+  }, [query, note, syncVersion]);
 
   // An opened note can be far below a long result list: bring it to the top of the view, with focus.
   useEffect(() => {
@@ -165,7 +197,7 @@ export function App() {
     try {
       const res = await fetch(`/api/notes/${encodeURIComponent(id)}`);
       if (!res.ok) throw new Error(await errorFrom(res));
-      const opened = (await res.json()) as Note;
+      const opened = (await res.json()) as OpenNote;
       if (seq === openSeq.current) {
         setOpen(opened);
         setNoteCapture("");
@@ -173,6 +205,58 @@ export function App() {
       }
     } catch (err) {
       if (seq === openSeq.current) setError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function syncNotionNow() {
+    if (syncingNotion) return;
+    setSyncingNotion(true);
+    try {
+      const res = await fetch("/api/notion/sync", { method: "POST" });
+      if (!res.ok) {
+        setError(await errorFrom(res));
+        return;
+      }
+      const data = (await res.json()) as { status: NotionStatus };
+      setNotionStatus(data.status);
+      setError(null);
+      setSyncVersion((v) => v + 1);
+      await refreshResurfaced();
+    } catch (err) {
+      setError(`Could not sync Notion: ${err instanceof Error ? err.message : err}`);
+    } finally {
+      setSyncingNotion(false);
+    }
+  }
+
+  async function createNewNote(e: FormEvent) {
+    e.preventDefault();
+    if (noteSaving) return;
+    setNoteSaving(true);
+    try {
+      const res = await fetch("/api/notes/new", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ title: newTitle, text: newBody }),
+      });
+      if (!res.ok) {
+        setError(await errorFrom(res));
+        return;
+      }
+      const created = (await res.json()) as OpenNote & { backlinks: string[] };
+      openSeq.current++;
+      setOpen({ id: created.id, content: created.content });
+      setBacklinks(created.backlinks);
+      setNewTitle("");
+      setNewBody("");
+      setShowNewNote(false);
+      setError(null);
+      setSyncVersion((v) => v + 1);
+      if (notionStatus?.configured) void refreshNotionStatus();
+    } catch (err) {
+      setError(`Could not create note: ${err instanceof Error ? err.message : err}`);
+    } finally {
+      setNoteSaving(false);
     }
   }
 
@@ -229,6 +313,38 @@ export function App() {
 
   return (
     <main style={{ fontFamily: "system-ui, sans-serif", maxWidth: 640, margin: "2rem auto", padding: "0 1rem" }}>
+      {notionStatus?.configured && (
+        <div
+          aria-label="Notion sync"
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: "0.5rem",
+            padding: "0.5rem 0.75rem",
+            marginBottom: "1rem",
+            background: "#f6f8fa",
+            border: "1px solid #ddd",
+            borderRadius: 6,
+            fontSize: "0.9rem",
+          }}
+        >
+          <span>
+            <strong>Notion:</strong>{" "}
+            {syncingNotion
+              ? "Syncing…"
+              : notionStatus.failed > 0 || notionStatus.lastError
+                ? `Error (${notionStatus.failed} failed)`
+                : notionStatus.pending > 0
+                  ? `${notionStatus.pending} pending`
+                  : `Synced (${notionStatus.pageCount} ${notionStatus.pageCount === 1 ? "page" : "pages"})`}
+          </span>
+          <button type="button" onClick={() => void syncNotionNow()} disabled={syncingNotion}>
+            {syncingNotion ? "Syncing…" : "Sync now"}
+          </button>
+        </div>
+      )}
       <form onSubmit={submit}>
         <label htmlFor="capture">Capture</label>
         <input
@@ -246,6 +362,38 @@ export function App() {
         <label htmlFor="search">Search</label>
         <input id="search" type="search" value={query} onChange={(e) => setQuery(e.target.value)} autoComplete="off" style={fullWidth} />
       </div>
+      <div style={{ marginTop: "0.75rem" }}>
+        <button type="button" onClick={() => setShowNewNote((v) => !v)}>
+          {showNewNote ? "Cancel new note" : "+ New note"}
+        </button>
+        {showNewNote && (
+          <form onSubmit={createNewNote} style={{ marginTop: "0.5rem", padding: "0.75rem", border: "1px solid #ddd", borderRadius: 6 }}>
+            <label htmlFor="new-note-title">Note title</label>
+            <input
+              id="new-note-title"
+              value={newTitle}
+              onChange={(e) => setNewTitle(e.target.value)}
+              placeholder="Title (syncs to Notion when configured)"
+              autoComplete="off"
+              style={fullWidth}
+            />
+            <label htmlFor="new-note-body" style={{ display: "block", marginTop: "0.5rem" }}>
+              First thought (optional)
+            </label>
+            <input
+              id="new-note-body"
+              value={newBody}
+              onChange={(e) => setNewBody(e.target.value)}
+              placeholder="Optional first line"
+              autoComplete="off"
+              style={fullWidth}
+            />
+            <button type="submit" disabled={noteSaving} style={{ marginTop: "0.5rem" }}>
+              Create note
+            </button>
+          </form>
+        )}
+      </div>
       {error && <p role="alert" style={{ color: "#b00020", overflowWrap: "anywhere" }}>{error}</p>}
       {shown &&
         ("error" in shown ? (
@@ -257,7 +405,8 @@ export function App() {
             {shown.results.map((r) => (
               <li key={r.id}>
                 <button type="button" onClick={() => void openNote(r.id)} style={{ ...fullWidth, textAlign: "left", overflowWrap: "anywhere" }}>
-                  <strong>{r.id}</strong> {r.line}
+                  <strong>{r.title ?? r.id}</strong>
+                  {r.source === "notion" ? " [Notion]" : ""} {r.line}
                 </button>
               </li>
             ))}
@@ -266,21 +415,31 @@ export function App() {
       {open ? (
         <section>
           <h2 ref={openHeading} tabIndex={-1}>
-            {open.id}
+            {open.title ?? open.id}
           </h2>
+          {open.source === "notion" && open.url && (
+            <p style={{ marginTop: "0.25rem" }}>
+              <span>[Notion] </span>
+              <a href={open.url} target="_blank" rel="noopener noreferrer">
+                Open in Notion ↗
+              </a>
+            </p>
+          )}
           <pre style={noteText}>{renderWithLinks(open.content, (t) => void followLink(t))}</pre>
-          <form onSubmit={submitToOpenNote} style={{ marginTop: "0.75rem", marginBottom: "0.75rem" }}>
-            <label htmlFor="note-capture">Add to {open.id}</label>
-            <input
-              id="note-capture"
-              value={noteCapture}
-              onChange={(e) => setNoteCapture(e.target.value)}
-              readOnly={noteSaving}
-              placeholder={`Append a line to ${open.id}, Enter to save`}
-              autoComplete="off"
-              style={fullWidth}
-            />
-          </form>
+          {open.source !== "notion" && (
+            <form onSubmit={submitToOpenNote} style={{ marginTop: "0.75rem", marginBottom: "0.75rem" }}>
+              <label htmlFor="note-capture">Add to {open.id}</label>
+              <input
+                id="note-capture"
+                value={noteCapture}
+                onChange={(e) => setNoteCapture(e.target.value)}
+                readOnly={noteSaving}
+                placeholder={`Append a line to ${open.id}, Enter to save`}
+                autoComplete="off"
+                style={fullWidth}
+              />
+            </form>
+          )}
           {backlinks.length > 0 && (
             <div aria-label="Backlinks" style={{ marginTop: "1rem", marginBottom: "1rem" }}>
               <h3>Backlinks</h3>
@@ -360,7 +519,8 @@ export function App() {
                       onClick={() => void openNote(r.id)}
                       style={{ ...fullWidth, textAlign: "left", overflowWrap: "anywhere" }}
                     >
-                      <strong>{r.id}</strong> {r.preview}
+                      <strong>{r.title ?? r.id}</strong>
+                      {r.source === "notion" ? " [Notion]" : ""} {r.preview}
                     </button>
                   </div>
                 ))}
