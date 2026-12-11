@@ -72,9 +72,21 @@ function type(value: string) {
   });
 }
 
-async function pressEnter() {
+// Submits the form, as the save and error handlers see it.
+async function submit() {
   await act(async () => {
     input().form!.requestSubmit();
+  });
+}
+
+// The user pressing Enter in the box: the keydown, then the browser's default (submitting the form) unless cancelled.
+async function pressEnter() {
+  if (!pressKey(input(), "Enter").defaultPrevented) await submit();
+}
+
+async function settle() {
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 0));
   });
 }
 
@@ -86,7 +98,7 @@ test("n focuses the capture box without typing n; Enter saves the thought and sh
   type("first thought");
   await pressEnter();
 
-  expect(container.querySelector("pre")?.textContent).toContain("first thought");
+  expect(container.querySelector("pre")?.textContent?.match(/first thought/g)).toHaveLength(1); // saved once
   expect(input().value).toBe("");
 });
 
@@ -95,26 +107,28 @@ test("n typed inside the capture box is text, not the capture key", () => {
 });
 
 test("an empty capture shows the server's error and saves nothing", async () => {
-  await pressEnter();
+  await submit();
   expect(container.querySelector('[role="alert"]')?.textContent).toBe("Nothing to save: the capture is empty.");
   expect(container.querySelector("pre")).toBeNull();
 });
 
-test("text typed while a capture is saving is kept", async () => {
+test("the box can't be edited while a capture saves, so the next thought saves on its own line", async () => {
   let release!: () => void;
   gate = new Promise((r) => (release = r));
   type("first thought");
-  await pressEnter();
-  type("second draft");
+  await submit();
+  expect(input().readOnly).toBe(true); // test code can set a read-only value, so assert the property
+
   await act(async () => {
     release();
     await gate;
   });
-  // let the response settle
-  await act(async () => {
-    await new Promise((r) => setTimeout(r, 0));
-  });
+  await settle();
+  expect(input().readOnly).toBe(false);
+  expect(input().value).toBe("");
 
-  expect(container.querySelector("pre")?.textContent).toContain("first thought");
-  expect(input().value).toBe("second draft");
+  type("second thought");
+  await submit();
+  const lines = container.querySelector("pre")!.textContent!.split("\n").filter((l) => l.startsWith("- "));
+  expect(lines.map((l) => l.slice(8))).toEqual(["first thought", "second thought"]);
 });

@@ -40,19 +40,18 @@ export function App() {
     e.preventDefault();
     if (saving) return;
     setSaving(true);
-    const submitted = text;
     try {
       const res = await fetch("/api/captures", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ text: submitted }),
+        body: JSON.stringify({ text }),
       });
       if (!res.ok) {
         setError(await errorFrom(res));
         return;
       }
       setNote((await res.json()) as DailyNote);
-      setText((current) => (current === submitted ? "" : current)); // keep anything typed since
+      setText("");
       setError(null);
     } catch (err) {
       setError(`Could not save: ${err instanceof Error ? err.message : err}`);
@@ -70,6 +69,7 @@ export function App() {
           ref={inputRef}
           value={text}
           onChange={(e) => setText(e.target.value)}
+          readOnly={saving} // one thought per save: nothing typed mid-save can join the submitted text
           placeholder="Press n to capture, Enter to save"
           autoComplete="off"
           style={{ display: "block", width: "100%", boxSizing: "border-box", padding: "0.5rem", marginTop: "0.25rem" }}
