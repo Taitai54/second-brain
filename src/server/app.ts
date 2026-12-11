@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import type { Database } from "bun:sqlite";
-import { countEvents, recordEvent } from "./db";
+import { EVENT_TYPES, countEvents, recordEvent } from "./db";
 import { appendCapture, readDailyNote, type DailyNote } from "./notes";
 
 // The API. Every route the UI calls lives under /api. /health answers once the app can serve.
@@ -22,9 +22,9 @@ export function createApp(db: Database, dataDir: string): Hono {
     if (note === null) return c.json({ error: "Nothing to save: the capture is empty." }, 400);
     // The capture is saved; a failed event must not report it as failed, or a retry would save it twice.
     try {
-      recordEvent(db, "note_captured", { noteId: note.date, localDate: note.date });
+      recordEvent(db, EVENT_TYPES.captured, { noteId: note.date, localDate: note.date });
     } catch (e) {
-      console.error("note_captured event not recorded", e);
+      console.error(`${EVENT_TYPES.captured} event not recorded`, e);
     }
     return c.json(note, 201);
   });

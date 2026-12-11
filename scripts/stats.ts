@@ -1,14 +1,14 @@
 // `bun run stats`: the bet's signal. For the 14 local days ending today, one row per day with the
-// count of each event, then the summary lines. It prints the same format with no data (zeros on a
-// fresh clone, without creating a database), and it reads event names from EVENT_TYPES.
+// count of each event, then one summary line per event. It prints the same format with no data
+// (zeros on a fresh clone, without creating a database), and it reads event names from EVENT_TYPES.
 import type { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { countEventsByDay, openDb, type EventType } from "../src/server/db";
+import { EVENT_TYPES, countEventsByDay, openDb } from "../src/server/db";
 import { localDate } from "../src/server/notes";
 
 const DAYS = 14;
-const column: Record<EventType, string> = { note_captured: "captured", old_note_opened: "old_opened" };
+const columns = Object.entries(EVENT_TYPES);
 
 export function renderStats(db: Database | null, today = new Date()): string {
   // Calendar steps, not 24-hour ones, so a daylight-saving change can't skip or repeat a day.
@@ -16,16 +16,17 @@ export function renderStats(db: Database | null, today = new Date()): string {
     localDate(new Date(today.getFullYear(), today.getMonth(), today.getDate() - (DAYS - 1 - i))),
   );
   const counts = db ? countEventsByDay(db, days[0]!, days[DAYS - 1]!) : {};
-  const per = (type: EventType) => days.map((d) => counts[d]?.[type] ?? 0);
-  const captured = per("note_captured");
-  const opened = per("old_note_opened");
-  const total = (ns: number[]) => ns.reduce((a, b) => a + b, 0);
-  const withAny = (ns: number[]) => ns.filter((n) => n > 0).length;
+  const perDay = columns.map(([, type]) => days.map((d) => counts[d]?.[type] ?? 0));
+  const cell = (s: string | number, i: number) => (i < columns.length - 1 ? String(s).padEnd(8) : String(s));
   return [
-    `date        ${column.note_captured.padEnd(10)}${column.old_note_opened}`,
-    ...days.map((d, i) => `${d}  ${String(captured[i]).padEnd(10)}${opened[i]}`),
-    `${column.note_captured} total=${total(captured)} avg_per_day=${(total(captured) / DAYS).toFixed(1)} days_with_any=${withAny(captured)}/${DAYS}`,
-    `${column.old_note_opened} total=${total(opened)} days_with_any=${withAny(opened)}/${DAYS}`,
+    ["date      ", ...columns.map(([label], i) => cell(label, i))].join("  "),
+    ...days.map((d, row) => [d, ...perDay.map((ns, i) => cell(ns[row]!, i))].join("  ")),
+    ...columns.map(([label, type], i) => {
+      const total = perDay[i]!.reduce((a, b) => a + b, 0);
+      // The bet's threshold is a daily average of captures; for old notes it is days with any.
+      const avg = type === EVENT_TYPES.captured ? ` avg_per_day=${(total / DAYS).toFixed(1)}` : "";
+      return `${label} total=${total}${avg} days_with_any=${perDay[i]!.filter((n) => n > 0).length}/${DAYS}`;
+    }),
   ].join("\n");
 }
 

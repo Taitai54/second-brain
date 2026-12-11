@@ -1,6 +1,6 @@
-import { afterAll, afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { act, createElement } from "react";
@@ -137,11 +137,34 @@ test("a capture that can't be written shows the server's message and keeps the t
   writeFileSync(join(dir, "notes"), ""); // a file where the notes folder should be: the write fails
   const logged = spyOn(console, "error").mockImplementation(() => {});
   try {
+    // What the server answers for this failure; it names this test's own folder, so no fixed text can match it.
+    const res = await fetch("/api/captures", { method: "POST", headers: { "content-type": "application/json" }, body: '{"text":"x"}' });
+    const served = ((await res.json()) as { error: string }).error;
+    expect(served).toContain(dir);
+
     type("keep me");
     await submit();
-    expect(container.querySelector('[role="alert"]')?.textContent).toStartWith("Could not save the capture:");
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(served);
     expect(input().value).toBe("keep me");
   } finally {
     logged.mockRestore();
+  }
+});
+
+test("on opening, the screen shows every thought already in today's note on disk", async () => {
+  setSystemTime(new Date(2026, 0, 1, 12, 0));
+  try {
+    mkdirSync(join(dir, "notes"));
+    writeFileSync(join(dir, "notes", "2026-01-01.md"), "# 2026-01-01\n\n- 09:00 one\n- 10:00 two\n- 11:00 three\n");
+    const { createRoot } = await import("react-dom/client");
+    const { App } = await import("./App");
+    act(() => root.unmount()); // open the screen again, now that the note exists
+    root = createRoot(container);
+    await act(async () => root.render(createElement(App)));
+    expect(container.querySelector("h2")?.textContent).toBe("2026-01-01");
+    const lines = container.querySelector("pre")!.textContent!.split("\n").filter((l) => l.startsWith("- "));
+    expect(lines.map((l) => l.slice(8))).toEqual(["one", "two", "three"]);
+  } finally {
+    setSystemTime();
   }
 });

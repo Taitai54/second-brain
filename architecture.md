@@ -16,7 +16,7 @@
 ## Shape
 - Browser UI -> HTTP API under `/api` -> markdown files and one SQLite file.
 - `src/server/app.ts`: the API routes under `/api`, plus `/health`.
-- `src/server/db.ts`: the SQLite file and its tables (schema changes are additive), and `EVENT_TYPES`, the one list of event names the server writes and `bun run stats` reads.
+- `src/server/db.ts`: the SQLite file and its tables (schema changes are additive), and `EVENT_TYPES`, the one place event names live: the name `bun run stats` shows for each, and the name stored in the events table. The server and `bun run stats` both import it.
 - `src/server/notes.ts` (new in Phase 1): reads and appends markdown note files. The only code that touches the notes folder.
 - `src/server/main.ts`: production entry; reads `PORT` and `DATA_DIR` (default `data/`).
 - `src/web/`: the React UI. `App.tsx` is the home screen: today's daily note with the capture box.

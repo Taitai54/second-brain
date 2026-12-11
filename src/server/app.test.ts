@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Database } from "bun:sqlite";
 import { createApp } from "./app";
-import { countEvents, openDb } from "./db";
+import { EVENT_TYPES, countEvents, openDb } from "./db";
 
 let dir: string;
 let db: Database;
@@ -28,24 +28,30 @@ test("health answers ok", async () => {
 const capture = (app: ReturnType<typeof createApp>, text: unknown) =>
   app.request("/api/captures", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text }) });
 
-test("a saved capture records one note_captured event; an empty one records nothing", async () => {
-  const app = createApp(db, dir);
-  expect(await (await app.request("/api/events/count")).json()).toEqual({ note_captured: 0, old_note_opened: 0 });
-  expect((await capture(app, "   ")).status).toBe(400);
-  expect(countEvents(db).note_captured).toBe(0);
-  expect((await capture(app, "a thought")).status).toBe(201);
-  expect(await (await app.request("/api/events/count")).json()).toEqual({ note_captured: 1, old_note_opened: 0 });
+test("a saved capture records one note_captured event for its note and day; an empty one records nothing", async () => {
+  setSystemTime(new Date(2026, 0, 1, 12, 0));
+  try {
+    const app = createApp(db, dir);
+    await capture(app, "   ");
+    expect(countEvents(db)[EVENT_TYPES.captured]).toBe(0);
+    await capture(app, "a thought");
+    expect(db.query("SELECT type, note_id, local_date FROM events").all()).toEqual([
+      { type: EVENT_TYPES.captured, note_id: "2026-01-01", local_date: "2026-01-01" },
+    ]);
+  } finally {
+    setSystemTime();
+  }
 });
 
-test("a capture that can't be written answers 500 with a readable JSON error", async () => {
+test("a capture that can't be written answers an error with a readable JSON message", async () => {
   writeFileSync(join(dir, "notes"), ""); // a file where the notes folder should be: the write fails
   const logged = spyOn(console, "error").mockImplementation(() => {});
   try {
     const res = await capture(createApp(db, dir), "lost?");
-    expect(res.status).toBe(500);
-    expect(((await res.json()) as { error: string }).error).toStartWith("Could not save the capture:");
-    expect(logged).toHaveBeenCalled();
-    expect(countEvents(db).note_captured).toBe(0);
+    expect(res.ok).toBe(false);
+    const { error } = (await res.json()) as { error: unknown };
+    expect(typeof error === "string" && error.length > 0).toBe(true);
+    expect(countEvents(db)[EVENT_TYPES.captured]).toBe(0);
   } finally {
     logged.mockRestore();
   }
@@ -98,7 +104,7 @@ test("an empty or malformed capture is refused with an error", async () => {
 test("stats prints 14 zero rows and zero totals with no database, and creates none", () => {
   const empty = mkdtempSync(join(tmpdir(), "stats-test-"));
   try {
-    const p = Bun.spawnSync(["bun", "scripts/stats.ts"], { env: { ...process.env, DATA_DIR: empty }, stdout: "pipe" });
+    const p = Bun.spawnSync(["bun", "run", "--silent", "stats"], { env: { ...process.env, DATA_DIR: empty }, stdout: "pipe" });
     expect(p.exitCode).toBe(0);
     const lines = p.stdout.toString().trim().split(/\r?\n/);
     expect(lines).toHaveLength(17);

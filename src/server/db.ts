@@ -3,13 +3,14 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 
 // Every event the app records, named once. The server writes them and `bun run stats` reads them,
-// so both import this list instead of typing the strings. Each event names a note and the local
-// date it happened on:
+// so both import this list instead of typing the strings. Each key is the name `bun run stats` shows;
+// each value is the name stored in the events table. Every event names a note and the local date:
 // - note_captured: a capture was saved into the note (a daily note's id is its date).
 // - old_note_opened: the note was opened as an old note on that local date, at most once per note
 //   per day (its writer, from Phase 2, keeps that rule).
-export const EVENT_TYPES = ["note_captured", "old_note_opened"] as const;
-export type EventType = (typeof EVENT_TYPES)[number];
+export const EVENT_TYPES = { captured: "note_captured", old_opened: "old_note_opened" } as const;
+export type EventType = (typeof EVENT_TYPES)[keyof typeof EVENT_TYPES];
+const ALL_EVENT_TYPES: readonly string[] = Object.values(EVENT_TYPES);
 
 // One SQLite file holds the app's data. Tables are created here, and schema changes
 // are additive: add a table or a column, never drop or rename one.
@@ -44,8 +45,8 @@ export function recordEvent(
   );
 }
 
-const zeros = () => Object.fromEntries(EVENT_TYPES.map((t) => [t, 0])) as Record<EventType, number>;
-const isEventType = (type: string): type is EventType => (EVENT_TYPES as readonly string[]).includes(type);
+const zeros = () => Object.fromEntries(ALL_EVENT_TYPES.map((t) => [t, 0])) as Record<EventType, number>;
+const isEventType = (type: string): type is EventType => ALL_EVENT_TYPES.includes(type);
 
 /** How many events of each type were recorded. Types with none still appear, with 0. */
 export function countEvents(db: Database): Record<EventType, number> {
