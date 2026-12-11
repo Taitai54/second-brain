@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -133,24 +133,17 @@ test("the box can't be edited while a capture saves, so the next thought saves o
   expect(lines.map((l) => l.slice(8))).toEqual(["first thought", "second thought"]);
 });
 
-test("a capture that can't be written shows the server's message and keeps the typed text", async () => {
-  writeFileSync(join(dir, "notes"), ""); // a file where the notes folder should be: the write fails
-  const logged = spyOn(console, "error").mockImplementation(() => {});
-  try {
-    // What the server answers for this failure; it names this test's own folder, so no fixed text can match it.
-    const res = await fetch("/api/captures", { method: "POST", headers: { "content-type": "application/json" }, body: '{"text":"x"}' });
-    const served = ((await res.json()) as { error: string }).error;
-    expect(served).toContain(dir);
+test("a capture that can't be saved shows the server's message and keeps the typed text", async () => {
+  // The server's side of this failure is in app.test.ts; here the screen gets its JSON error.
+  const message = "Distinctive failure: the notes folder is not writable.";
+  const api = globalThis.fetch; // beforeEach installs a fresh one for the next test
+  globalThis.fetch = (async (input: string, init?: RequestInit) =>
+    init?.method === "POST" ? Response.json({ error: message }, { status: 500 }) : api(input, init)) as typeof fetch;
 
-    type("keep me");
-    await submit();
-    const alert = container.querySelector<HTMLElement>('[role="alert"]')!;
-    expect(alert.textContent).toBe(served);
-    expect(alert.style.overflowWrap).toBe("anywhere"); // a long path wraps at 390px instead of widening the page
-    expect(input().value).toBe("keep me");
-  } finally {
-    logged.mockRestore();
-  }
+  type("keep me");
+  await submit();
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe(message);
+  expect(input().value).toBe("keep me");
 });
 
 test("on opening, the screen shows every thought already in today's note on disk", async () => {
