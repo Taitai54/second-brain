@@ -115,21 +115,21 @@ The factory files one phase at a time. Each phase leaves the product working.
 - Editing or deleting existing text inside the app. In-app writing is append-only; edits happen in any text editor.
 - A mobile app or a browser extension for capture.
 
-## Open questions
+## Open questions (settled)
 
-- [ ] Confirm: the product is named "Second Brain". Settle by picking a name.
-- [ ] Confirm: the threshold is captured avg 3.0/day on at least 10 of 14 days, and old notes opened on at least 7 of 14 days. Your requirements named the signals but gave no numbers.
-- [ ] Confirm: the 14-day window starts the day Phase 4 merges, not Phase 1.
-- [ ] Confirm: search moved out of Phase 1 into Phase 2, though your first flow said "Search finds it". Phase 1 stays a walking skeleton.
-- [ ] Confirm: the phase order is capture, search, resurface, links. Swap 3 and 4 if links matter more to you than resurfacing.
-- [ ] Confirm: the capture key is `n` (when no text field has focus). Settle by using it for a day.
-- [ ] Confirm: a capture is one line; Enter saves. Multi-line capture is not in this release.
-- [ ] Confirm: "old" means created more than 7 days before the day it is opened, and each old note counts once per day in `old_opened`.
-- [ ] Confirm: resurfacing shows 3 notes a day, picked at random from notes older than 7 days, fixed for the day.
-- [ ] Confirm: in-app writing is append-only, with no edit or delete in the app. Edits happen in a text editor.
-- [ ] Confirm: following a link to a missing note creates it as an empty markdown file.
-- [ ] Confirm: "today" uses the machine's local time zone.
-- [ ] Confirm: the app listens on localhost only, port 3000, with no login.
-- [ ] Confirm: the "wrong if" is 3+ days in a row with no capture in week one, or zero old notes opened in the last 7 days.
-- [ ] Confirm: captures always go into a daily note (or, from Phase 4, an open note); titled notes come only from following a [[link]].
-- [ ] Confirm: the repository starts from the kit's scaffolded default stack, so Phase 1 does not scaffold.
+- [x] Confirmed: the product is named "Second Brain".
+- [x] Confirmed: the threshold is captured avg 3.0/day on at least 10 of 14 days, and old notes opened on at least 7 of 14 days.
+- [x] Confirmed: the 14-day window starts the day Phase 4 merges, not Phase 1.
+- [x] Confirmed: search moved out of Phase 1 into Phase 2; Phase 1 stays a walking skeleton.
+- [x] Confirmed: the phase order is capture, search, resurface, links.
+- [x] Confirmed: the capture key is `n` (when no text field has focus).
+- [x] Confirmed: a capture is one line; Enter saves. Multi-line capture is not in this release.
+- [x] Confirmed: "old" means created more than 7 days before the day it is opened, and each old note counts once per day in `old_opened`.
+- [x] Confirmed: resurfacing shows 3 notes a day, picked at random from notes older than 7 days, fixed for the day.
+- [x] Confirmed: in-app writing is append-only, with no edit or delete in the app. Edits happen in a text editor.
+- [x] Confirmed: following a link to a missing note creates it as an empty markdown file.
+- [x] Confirmed: "today" uses the machine's local time zone.
+- [x] Confirmed: the app listens on localhost only, port 3000, with no login.
+- [x] Confirmed: the "wrong if" is 3+ days in a row with no capture in week one, or zero old notes opened in the last 7 days.
+- [x] Confirmed: captures always go into a daily note (or, from Phase 4, an open note); titled notes come only from following a [[link]].
+- [x] Confirmed: the repository starts from the kit's scaffolded default stack, so Phase 1 does not scaffold.
