@@ -75,7 +75,7 @@ export function App() {
           style={{ display: "block", width: "100%", boxSizing: "border-box", padding: "0.5rem", marginTop: "0.25rem" }}
         />
       </form>
-      {error && <p role="alert" style={{ color: "#b00020" }}>{error}</p>}
+      {error && <p role="alert" style={{ color: "#b00020", overflowWrap: "anywhere" }}>{error}</p>}
       {note && (
         <section>
           <h2>{note.date}</h2>
