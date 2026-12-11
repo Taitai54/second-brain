@@ -144,7 +144,9 @@ test("a capture that can't be written shows the server's message and keeps the t
 
     type("keep me");
     await submit();
-    expect(container.querySelector('[role="alert"]')?.textContent).toBe(served);
+    const alert = container.querySelector<HTMLElement>('[role="alert"]')!;
+    expect(alert.textContent).toBe(served);
+    expect(alert.style.overflowWrap).toBe("anywhere"); // a long path wraps at 390px instead of widening the page
     expect(input().value).toBe("keep me");
   } finally {
     logged.mockRestore();

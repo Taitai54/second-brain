@@ -38,6 +38,8 @@ test("a saved capture records one note_captured event for its note and day; an e
     expect(db.query("SELECT type, note_id, local_date FROM events").all()).toEqual([
       { type: EVENT_TYPES.captured, note_id: "2026-01-01", local_date: "2026-01-01" },
     ]);
+    // Typed on purpose: these are the stored names, and renaming one would orphan rows already on disk.
+    expect(await (await app.request("/api/events/count")).json()).toEqual({ note_captured: 1, old_note_opened: 0 });
   } finally {
     setSystemTime();
   }
