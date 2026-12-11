@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:te
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { appendCapture, readDailyNote } from "./notes";
+import { appendCapture, isOld, listNoteIds, noteCreatedDate, readDailyNote, readNote } from "./notes";
 
 // A zone where 23:30 local on Jan 1 is already Jan 2 in UTC, so a UTC date would fail these tests.
 let savedTz: string | undefined;
@@ -68,4 +68,48 @@ test("a capture into an existing note keeps every byte already there", () => {
   writeFileSync(file("2026-01-01"), before);
   appendCapture(dir, "added", at());
   expect(readFileSync(file("2026-01-01"), "utf8")).toBe(`${before}- 23:30 added\n`);
+});
+
+test("the notes are the .md files in the notes folder, and there are none without the folder", () => {
+  expect(listNoteIds(dir)).toEqual([]);
+  mkdirSync(join(dir, "notes", "sub.md"), { recursive: true }); // a folder, not a note
+  writeFileSync(file("2026-01-01"), "# 2026-01-01\n");
+  writeFileSync(join(dir, "notes", "Ideas.md"), "x");
+  writeFileSync(join(dir, "notes", "scratch.txt"), "x");
+  expect(listNoteIds(dir).sort()).toEqual(["2026-01-01", "Ideas"]);
+});
+
+test("a note opens only by an id the notes folder lists, never by a path built from it", () => {
+  mkdirSync(join(dir, "notes"));
+  writeFileSync(file("2026-01-01"), "# 2026-01-01\n\n- 09:00 hi\n");
+  writeFileSync(join(dir, "app.md"), "outside the notes folder");
+  expect(readNote(dir, "2026-01-01")).toEqual({ id: "2026-01-01", content: "# 2026-01-01\n\n- 09:00 hi\n" });
+  for (const id of ["../app", "..\\app", "2026-01-01.", "2026-01-01 ", "2026-01-01.md", "2026-01-01::$DATA", "C:x", "2026-01-02"]) {
+    expect(readNote(dir, id)).toBeNull();
+  }
+  writeFileSync(join(dir, "notes", "Ideas.md"), "x");
+  expect(readNote(dir, "ideas")).toBeNull(); // the same file on Windows, but not the listed id
+});
+
+test("a daily note's created date is the real date in its name; any other note has none", () => {
+  expect(noteCreatedDate("2026-01-01")).toBe("2026-01-01");
+  expect(noteCreatedDate("2026-13-45")).toBeNull();
+  expect(noteCreatedDate("2026-02-30")).toBeNull();
+  expect(noteCreatedDate("Some Title")).toBeNull();
+});
+
+test("a note is old when created more than 7 calendar days before the day it is opened", () => {
+  expect(isOld("2026-01-01", "2026-01-09")).toBe(true); // 8 days
+  expect(isOld("2026-01-02", "2026-01-09")).toBe(false); // 7 days
+  expect(isOld("2026-01-09", "2026-01-09")).toBe(false);
+  expect(isOld("2025-12-31", "2026-01-08")).toBe(true); // across a year
+  expect(isOld("2026-01-01", "2026-01-08")).toBe(false);
+  expect(isOld("2026-01-31", "2026-02-08")).toBe(true); // across a month
+  expect(isOld("2026-02-01", "2026-02-08")).toBe(false);
+  // Across the spring-forward change in this zone (2026-03-08 has 23 hours).
+  expect(isOld("2026-03-08", "2026-03-16")).toBe(true);
+  expect(isOld("2026-03-09", "2026-03-16")).toBe(false);
+  // And the fall-back one (2026-11-01 has 25 hours).
+  expect(isOld("2026-10-31", "2026-11-08")).toBe(true);
+  expect(isOld("2026-11-01", "2026-11-08")).toBe(false);
 });

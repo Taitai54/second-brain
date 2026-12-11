@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -61,6 +61,49 @@ test("captures survive a restart, and stats counts them on that day's row", asyn
     const lines = stats.stdout.toString().trim().split(/\r?\n/);
     expect(lines[14]).toBe(`${DAY}  3         0`); // the last row is today
     expect(lines[15]).toBe("captured total=3 avg_per_day=0.2 days_with_any=1/14");
+  } finally {
+    await stop();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("search finds a capture and a file edited while stopped after a restart; opening an old note shows in stats", async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), "main-test-"));
+  let running: Awaited<ReturnType<typeof start>> | undefined;
+  const stop = async () => {
+    running?.proc.kill();
+    await running?.proc.exited;
+  };
+  const get = async (path: string) => {
+    const res = await fetch(new URL(path, running!.url));
+    expect(res.status).toBe(200);
+    return res.json();
+  };
+  try {
+    running = await start(dataDir);
+    const res = await fetch(new URL("/api/captures", running.url), {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: "zebra crossing" }),
+    });
+    expect(res.status).toBe(201);
+    await stop();
+
+    // While the app is stopped, edit the day's note as a Windows editor would, and add an old note.
+    appendFileSync(join(dataDir, "notes", `${DAY}.md`), "- 10:00 walrus\r\n");
+    writeFileSync(join(dataDir, "notes", "2025-12-01.md"), "# 2025-12-01\n\n- 09:00 an old thought\n");
+
+    running = await start(dataDir);
+    expect(await get("/api/search?q=zebra")).toEqual([{ id: DAY, line: "- 12:00 zebra crossing" }]);
+    expect(await get("/api/search?q=walrus")).toEqual([{ id: DAY, line: "- 10:00 walrus" }]);
+    await get("/api/notes/2025-12-01");
+    await get("/api/notes/2025-12-01");
+    await stop();
+
+    const stats = Bun.spawnSync(["bun", "run", "--silent", "stats"], { env: envFor(dataDir), stdout: "pipe" });
+    const lines = stats.stdout.toString().trim().split(/\r?\n/);
+    expect(lines[14]).toBe(`${DAY}  1         1`);
+    expect(lines[16]).toBe("old_opened total=1 days_with_any=1/14");
   } finally {
     await stop();
     rmSync(dataDir, { recursive: true, force: true });

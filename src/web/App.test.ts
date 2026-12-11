@@ -54,6 +54,7 @@ afterEach(() => {
 });
 
 const input = () => document.getElementById("capture") as HTMLInputElement;
+const searchBox = () => document.getElementById("search") as HTMLInputElement;
 
 function pressKey(target: EventTarget, key: string): KeyboardEvent {
   const e = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
@@ -63,12 +64,12 @@ function pressKey(target: EventTarget, key: string): KeyboardEvent {
   return e;
 }
 
-function type(value: string) {
+function type(value: string, field = input()) {
   // React tracks the value itself; set it through the native setter so onChange fires.
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
   act(() => {
-    setter.call(input(), value);
-    input().dispatchEvent(new Event("input", { bubbles: true }));
+    setter.call(field, value);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
   });
 }
 
@@ -162,4 +163,78 @@ test("on opening, the screen shows every thought already in today's note on disk
   } finally {
     setSystemTime();
   }
+});
+
+// Serves the screen from an API created now, so notes written since beforeEach are indexed.
+function serveFresh() {
+  const api = createApp(db, dir);
+  globalThis.fetch = (async (input: string, init?: RequestInit) => api.request(input, init)) as typeof fetch;
+}
+
+const resultButtons = () => [...container.querySelectorAll("li button")] as HTMLButtonElement[];
+
+test("typing in search lists each matching note with its line; opening one shows it, and Back returns to today", async () => {
+  mkdirSync(join(dir, "notes"));
+  writeFileSync(join(dir, "notes", "Ideas.md"), "# Ideas\n\n- learn about kangaroos\n");
+  serveFresh();
+
+  type("kangaroo", searchBox());
+  await settle();
+  expect(resultButtons().map((b) => b.textContent)).toEqual(["Ideas - learn about kangaroos"]);
+
+  await act(async () => resultButtons()[0]!.click());
+  await settle();
+  expect(container.querySelector("h2")?.textContent).toBe("Ideas");
+  expect(container.querySelector("pre")?.textContent).toBe("# Ideas\n\n- learn about kangaroos\n");
+
+  const back = [...container.querySelectorAll("button")].find((b) => b.textContent === "Back to today")!;
+  act(() => back.click());
+  expect(container.querySelector("h2")?.textContent).not.toBe("Ideas");
+});
+
+test("a search with no match says so", async () => {
+  type("nothing-matches-this", searchBox());
+  await settle();
+  expect(resultButtons()).toHaveLength(0);
+  expect(container.textContent).toContain("No notes contain “nothing-matches-this”.");
+});
+
+test("n typed inside the search box is text, not the capture key", () => {
+  expect(pressKey(searchBox(), "n").defaultPrevented).toBe(false);
+});
+
+test("the screen ends on the latest query's results, whatever order the answers arrive in", async () => {
+  mkdirSync(join(dir, "notes"));
+  writeFileSync(join(dir, "notes", "A.md"), "apple\n");
+  writeFileSync(join(dir, "notes", "B.md"), "apricot\n");
+  const api = createApp(db, dir);
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  globalThis.fetch = (async (input: string, init?: RequestInit) => {
+    if (input.endsWith("q=app")) await held; // the first query answers last
+    return api.request(input, init);
+  }) as typeof fetch;
+
+  type("app", searchBox());
+  type("apr", searchBox());
+  await settle();
+  expect(resultButtons().map((b) => b.textContent)).toEqual(["B apricot"]);
+  await act(async () => {
+    release();
+    await held;
+  });
+  await settle();
+  expect(resultButtons().map((b) => b.textContent)).toEqual(["B apricot"]);
+});
+
+test("a note that can't be opened shows the server's error", async () => {
+  mkdirSync(join(dir, "notes"));
+  writeFileSync(join(dir, "notes", "Ideas.md"), "gone soon\n");
+  serveFresh();
+  type("gone", searchBox());
+  await settle();
+  rmSync(join(dir, "notes", "Ideas.md")); // removed in an editor after the search answered
+  await act(async () => resultButtons()[0]!.click());
+  await settle();
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe("No note named Ideas.");
 });

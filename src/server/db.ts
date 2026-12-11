@@ -7,7 +7,7 @@ import { dirname } from "node:path";
 // each value is the name stored in the events table. Every event names a note and the local date:
 // - note_captured: a capture was saved into the note (a daily note's id is its date).
 // - old_note_opened: the note was opened as an old note on that local date, at most once per note
-//   per day (its writer, from Phase 2, keeps that rule).
+//   per day (the schema keeps that rule: see openDb).
 export const EVENT_TYPES = { captured: "note_captured", old_opened: "old_note_opened" } as const;
 export type EventType = (typeof EVENT_TYPES)[keyof typeof EVENT_TYPES];
 const ALL_EVENT_TYPES: readonly string[] = Object.values(EVENT_TYPES);
@@ -28,6 +28,17 @@ export function openDb(path: string): Database {
   for (const column of ["note_id", "local_date"]) {
     if (!columns.includes(column)) db.exec(`ALTER TABLE events ADD COLUMN ${column} TEXT`);
   }
+  // At most one old_note_opened per note per local day, for every writer; recordEvent ignores a repeat.
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS events_old_opened_once ON events(note_id, local_date)
+    WHERE type = '${EVENT_TYPES.old_opened}';`);
+  // The search index: one row per non-blank line of each note. Derived from the markdown files and
+  // rebuilt from them on each start, so it is never the source of truth.
+  db.exec(`CREATE TABLE IF NOT EXISTS note_lines (
+    note_id TEXT NOT NULL,
+    line_no INTEGER NOT NULL,
+    text TEXT NOT NULL
+  );`);
+  db.exec("CREATE INDEX IF NOT EXISTS note_lines_note ON note_lines(note_id);");
   return db;
 }
 
@@ -37,7 +48,7 @@ export function recordEvent(
   ref: { noteId: string; localDate: string },
   at = new Date(),
 ): void {
-  db.query("INSERT INTO events (type, at, note_id, local_date) VALUES (?, ?, ?, ?)").run(
+  db.query("INSERT OR IGNORE INTO events (type, at, note_id, local_date) VALUES (?, ?, ?, ?)").run(
     type,
     at.toISOString(),
     ref.noteId,
@@ -64,4 +75,42 @@ export function countEventsByDay(db: Database, from: string, to: string): Record
     .all(from, to) as { day: string; type: string; n: number }[];
   for (const row of rows) if (isEventType(row.type)) (byDay[row.day] ??= zeros())[row.type] = row.n;
   return byDay;
+}
+
+// Replaces a note's lines in the search index with those of `content`.
+export function indexNote(db: Database, id: string, content: string): void {
+  const insert = db.query("INSERT INTO note_lines (note_id, line_no, text) VALUES (?, ?, ?)");
+  db.transaction(() => {
+    db.query("DELETE FROM note_lines WHERE note_id = ?").run(id);
+    content.split("\n").forEach((raw, lineNo) => {
+      const text = raw.replace(/\r$/, "");
+      if (text.trim() !== "") insert.run(id, lineNo, text);
+    });
+  })();
+}
+
+// Rebuilds the whole search index from these notes. Events are untouched.
+export function rebuildNoteIndex(db: Database, notes: { id: string; content: string }[]): void {
+  db.transaction(() => {
+    db.exec("DELETE FROM note_lines");
+    for (const note of notes) indexNote(db, note.id, note.content);
+  })();
+}
+
+// The one rule for what matches: every note with a line containing the query (ASCII case-insensitive),
+// newest id first, each with its first matching line.
+export function searchNotes(db: Database, query: string): { id: string; line: string }[] {
+  const q = query.trim();
+  if (q === "") return [];
+  const pattern = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+  // SQLite takes a bare column from the row that MIN picks, so `line` is the first matching line.
+  return db
+    .query(
+      "SELECT note_id AS id, text AS line, MIN(line_no) AS first FROM note_lines WHERE text LIKE ? ESCAPE '\\' GROUP BY note_id ORDER BY note_id DESC",
+    )
+    .all(pattern)
+    .map((r) => {
+      const { id, line } = r as { id: string; line: string };
+      return { id, line };
+    });
 }
