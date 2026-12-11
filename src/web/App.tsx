@@ -40,18 +40,19 @@ export function App() {
     e.preventDefault();
     if (saving) return;
     setSaving(true);
+    const submitted = text;
     try {
       const res = await fetch("/api/captures", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ text }),
+        body: JSON.stringify({ text: submitted }),
       });
       if (!res.ok) {
         setError(await errorFrom(res));
         return;
       }
       setNote((await res.json()) as DailyNote);
-      setText("");
+      setText((current) => (current === submitted ? "" : current)); // keep anything typed since
       setError(null);
     } catch (err) {
       setError(`Could not save: ${err instanceof Error ? err.message : err}`);

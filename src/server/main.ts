@@ -11,5 +11,5 @@ const app = createApp(db, dataDir);
 app.use("/*", serveStatic({ root: "./dist" }));
 app.get("*", serveStatic({ path: "./dist/index.html" }));
 
-Bun.serve({ port, hostname: "127.0.0.1", fetch: app.fetch });
-console.log(`App on http://127.0.0.1:${port}`);
+const server = Bun.serve({ port, hostname: "127.0.0.1", fetch: app.fetch });
+console.log(`App on ${server.url}`);
