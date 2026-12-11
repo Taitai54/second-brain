@@ -226,8 +226,10 @@ test("search lists each matching note with its line; clicking one brings it into
     expect(scrolled).toEqual([container.querySelector("h2")!]); // brought into view above a long result list
     expect(oldOpened()).toBe(1);
 
+    scrolled.length = 0; // the next open, with a note already open, must ask to scroll again
     await click(resultFor("Research #1")); // a name that must be URL-encoded
     expect(heading()).toBe("Research #1");
+    expect(scrolled.includes(container.querySelector("h2")!)).toBe(true);
     expect(container.querySelector("pre")?.textContent).toBe("# Research #1\n\n- kangaroo facts\n");
     expect(oldOpened()).toBe(1);
 
