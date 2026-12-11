@@ -8,6 +8,8 @@ async function errorFrom(res: Response): Promise<string> {
 }
 
 type SearchResult = { id: string; line: string };
+// The answer to one query: its results, or why the search failed.
+type Found = { q: string } & ({ results: SearchResult[] } | { error: string });
 
 const fullWidth = { display: "block", width: "100%", boxSizing: "border-box", padding: "0.5rem", marginTop: "0.25rem" } as const;
 const noteText = { whiteSpace: "pre-wrap", overflowWrap: "anywhere", fontFamily: "inherit" } as const;
@@ -21,10 +23,10 @@ export function App() {
   const [saving, setSaving] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
-  const [results, setResults] = useState<SearchResult[]>([]);
+  const [found, setFound] = useState<Found | null>(null);
   const [open, setOpen] = useState<Note | null>(null);
-  // Each search and each open takes a number; only the latest one's answer reaches the screen.
-  const searchSeq = useRef(0);
+  const openHeading = useRef<HTMLHeadingElement>(null);
+  // Each open takes a number; only the latest one's answer reaches the screen.
   const openSeq = useRef(0);
 
   useEffect(() => {
@@ -74,23 +76,32 @@ export function App() {
     }
   }
 
-  async function search(value: string) {
-    setQuery(value);
-    const seq = ++searchSeq.current;
-    const q = value.trim();
-    if (q === "") {
-      setResults([]);
-      return;
-    }
-    try {
-      const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`);
-      if (!res.ok) throw new Error(await errorFrom(res));
-      const found = (await res.json()) as SearchResult[];
-      if (seq === searchSeq.current) setResults(found);
-    } catch (err) {
-      if (seq === searchSeq.current) setError(`Could not search: ${err instanceof Error ? err.message : err}`);
-    }
-  }
+  // Search runs for each query, and again when today's note changes, so a capture that matches
+  // shows up in the results. Only the latest run's answer is kept.
+  useEffect(() => {
+    const q = query.trim();
+    if (q === "") return;
+    let latest = true;
+    fetch(`/api/search?q=${encodeURIComponent(q)}`)
+      .then(async (res) => {
+        if (!res.ok) throw new Error(await errorFrom(res));
+        const results = (await res.json()) as SearchResult[];
+        if (latest) setFound({ q, results });
+      })
+      .catch((e: unknown) => {
+        if (latest) setFound({ q, error: `Could not search: ${e instanceof Error ? e.message : e}` });
+      });
+    return () => {
+      latest = false;
+    };
+  }, [query, note]);
+
+  // An opened note can be far below a long result list: bring it to the top of the view, with focus.
+  useEffect(() => {
+    if (!open) return;
+    openHeading.current?.focus({ preventScroll: true });
+    openHeading.current?.scrollIntoView({ block: "start" });
+  }, [open]);
 
   async function openNote(id: string) {
     const seq = ++openSeq.current;
@@ -106,6 +117,9 @@ export function App() {
       if (seq === openSeq.current) setError(err instanceof Error ? err.message : String(err));
     }
   }
+
+  // Only the current query's own answer is shown; until it arrives, nothing is.
+  const shown = found !== null && found.q === query.trim() ? found : null;
 
   return (
     <main style={{ fontFamily: "system-ui, sans-serif", maxWidth: 640, margin: "2rem auto", padding: "0 1rem" }}>
@@ -124,15 +138,17 @@ export function App() {
       </form>
       <div style={{ marginTop: "1rem" }}>
         <label htmlFor="search">Search</label>
-        <input id="search" type="search" value={query} onChange={(e) => void search(e.target.value)} autoComplete="off" style={fullWidth} />
+        <input id="search" type="search" value={query} onChange={(e) => setQuery(e.target.value)} autoComplete="off" style={fullWidth} />
       </div>
       {error && <p role="alert" style={{ color: "#b00020", overflowWrap: "anywhere" }}>{error}</p>}
-      {query.trim() !== "" &&
-        (results.length === 0 ? (
-          <p>No notes contain “{query.trim()}”.</p>
+      {shown &&
+        ("error" in shown ? (
+          <p role="alert" style={{ color: "#b00020", overflowWrap: "anywhere" }}>{shown.error}</p>
+        ) : shown.results.length === 0 ? (
+          <p>No notes contain “{shown.q}”.</p>
         ) : (
           <ul style={{ listStyle: "none", padding: 0 }}>
-            {results.map((r) => (
+            {shown.results.map((r) => (
               <li key={r.id}>
                 <button type="button" onClick={() => void openNote(r.id)} style={{ ...fullWidth, textAlign: "left", overflowWrap: "anywhere" }}>
                   <strong>{r.id}</strong> {r.line}
@@ -143,7 +159,9 @@ export function App() {
         ))}
       {open ? (
         <section>
-          <h2>{open.id}</h2>
+          <h2 ref={openHeading} tabIndex={-1}>
+            {open.id}
+          </h2>
           <pre style={noteText}>{open.content}</pre>
           <button
             type="button"

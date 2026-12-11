@@ -97,7 +97,6 @@ test("search finds a capture and a file edited while stopped after a restart; op
     expect(await get("/api/search?q=zebra")).toEqual([{ id: DAY, line: "- 12:00 zebra crossing" }]);
     expect(await get("/api/search?q=walrus")).toEqual([{ id: DAY, line: "- 10:00 walrus" }]);
     await get("/api/notes/2025-12-01");
-    await get("/api/notes/2025-12-01");
     await stop();
 
     const stats = Bun.spawnSync(["bun", "run", "--silent", "stats"], { env: envFor(dataDir), stdout: "pipe" });

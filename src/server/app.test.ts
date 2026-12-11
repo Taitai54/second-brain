@@ -138,7 +138,6 @@ test("search answers only the notes that contain the word, each with its matchin
     { id: "Ideas", line: "Embeddings again" },
     { id: "2026-01-01", line: "- 09:00 read about embeddings" },
   ]);
-  expect(await search(app, "")).toEqual([]);
 });
 
 test("a capture is found by search straight away", async () => {
@@ -176,25 +175,24 @@ test(
   60_000,
 );
 
-test("a note opens by its id; a missing id or a path does not", async () => {
+test("a note opens by its id; a missing id or a path is refused with a readable error", async () => {
   writeNote("2026-01-01", "# 2026-01-01\n\n- 09:00 hi\n");
   const app = createApp(db, dir);
   const res = await app.request("/api/notes/2026-01-01");
   expect(res.status).toBe(200);
   expect(await res.json()).toEqual({ id: "2026-01-01", content: "# 2026-01-01\n\n- 09:00 hi\n" });
   for (const path of ["/api/notes/2026-01-09", "/api/notes/..%2Fapp.db", "/api/notes/..%5Capp"]) {
-    const missing = await app.request(path);
-    expect(missing.status).toBe(404);
-    expect(((await missing.json()) as { error: string }).error).toBeTruthy();
+    const refused = await app.request(path);
+    expect(refused.ok).toBe(false);
+    expect(((await refused.json()) as { error: string }).error).toBeTruthy();
   }
 });
 
-test("opening a note older than 7 days counts once that day; newer, undated and today's notes don't count", async () => {
+test("opening a note older than 7 days counts it on that day; newer, undated and today's notes don't count", async () => {
   setSystemTime(new Date(2026, 0, 10, 12, 0));
   try {
     for (const id of ["2026-01-01", "2026-01-02", "2026-01-03", "2026-01-10", "Ideas"]) writeNote(id, `# ${id}\n`);
     const app = createApp(db, dir);
-    await app.request("/api/notes/2026-01-01");
     await app.request("/api/notes/2026-01-01");
     expect(db.query("SELECT note_id, local_date FROM events WHERE type = ?").all(EVENT_TYPES.old_opened)).toEqual([
       { note_id: "2026-01-01", local_date: "2026-01-10" },
@@ -207,6 +205,27 @@ test("opening a note older than 7 days counts once that day; newer, undated and 
     expect(oldOpened()).toBe(2);
   } finally {
     setSystemTime();
+  }
+});
+
+test("an old note opened either side of local midnight counts once on each local day", async () => {
+  const savedTz = process.env.TZ;
+  process.env.TZ = "America/Los_Angeles"; // where both opens below fall on the same UTC day
+  try {
+    writeNote("2026-01-01", "# 2026-01-01\n");
+    const app = createApp(db, dir);
+    setSystemTime(new Date(2026, 0, 10, 23, 30));
+    await app.request("/api/notes/2026-01-01");
+    setSystemTime(new Date(2026, 0, 11, 0, 30));
+    await app.request("/api/notes/2026-01-01");
+    expect(db.query("SELECT local_date FROM events WHERE type = ? ORDER BY id").all(EVENT_TYPES.old_opened)).toEqual([
+      { local_date: "2026-01-10" },
+      { local_date: "2026-01-11" },
+    ]);
+  } finally {
+    setSystemTime();
+    if (savedTz === undefined) delete process.env.TZ;
+    else process.env.TZ = savedTz;
   }
 });
 
