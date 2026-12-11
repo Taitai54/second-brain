@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Database } from "bun:sqlite";
@@ -46,10 +46,11 @@ test("a saved capture records one note_captured event for its note and day; an e
 });
 
 test("a capture that can't be written answers an error with a readable JSON message", async () => {
+  const app = createApp(db, dir);
   writeFileSync(join(dir, "notes"), ""); // a file where the notes folder should be: the write fails
   const logged = spyOn(console, "error").mockImplementation(() => {});
   try {
-    const res = await capture(createApp(db, dir), "lost?");
+    const res = await capture(app, "lost?");
     expect(res.ok).toBe(false);
     const { error } = (await res.json()) as { error: unknown };
     expect(typeof error === "string" && error.length > 0).toBe(true);
@@ -117,5 +118,146 @@ test("stats prints 14 zero rows and zero totals with no database, and creates no
     expect(existsSync(join(empty, "app.db"))).toBe(false);
   } finally {
     rmSync(empty, { recursive: true, force: true });
+  }
+});
+
+const writeNote = (id: string, content: string) => {
+  mkdirSync(join(dir, "notes"), { recursive: true });
+  writeFileSync(join(dir, "notes", `${id}.md`), content);
+};
+const search = async (app: ReturnType<typeof createApp>, q: string) =>
+  (await app.request(`/api/search?q=${encodeURIComponent(q)}`)).json();
+const oldOpened = () => countEvents(db)[EVENT_TYPES.old_opened];
+
+test("search answers only the notes that contain the word, each with its matching line", async () => {
+  writeNote("2026-01-01", "# 2026-01-01\n\n- 09:00 read about embeddings\n");
+  writeNote("2026-01-02", "# 2026-01-02\n\n- 09:00 nothing to see\n");
+  writeNote("Ideas", "Embeddings again\n");
+  const app = createApp(db, dir);
+  expect(await search(app, "embedding")).toEqual([
+    { id: "Ideas", line: "Embeddings again" },
+    { id: "2026-01-01", line: "- 09:00 read about embeddings" },
+  ]);
+});
+
+test("a capture is found by search straight away", async () => {
+  setSystemTime(new Date(2026, 0, 1, 12, 0));
+  try {
+    const app = createApp(db, dir);
+    await capture(app, "a quokka thought");
+    expect(await search(app, "quokka")).toEqual([{ id: "2026-01-01", line: "- 12:00 a quokka thought" }]);
+  } finally {
+    setSystemTime();
+  }
+});
+
+test(
+  "with 1,000 notes, a search answers only the notes containing the word within half a second",
+  async () => {
+    const expected: string[] = [];
+    for (let i = 0; i < 1000; i++) {
+      const id = `note-${String(i).padStart(4, "0")}`;
+      const lines = Array.from({ length: 20 }, (_, j) => `- 09:${String(j).padStart(2, "0")} filler line ${i} ${j}`);
+      if (i % 37 === 0) {
+        lines[5] = `- 09:05 the needle is here ${i}`;
+        expected.push(id);
+      }
+      writeNote(id, `# ${id}\n\n${lines.join("\n")}\n`);
+    }
+    const app = createApp(db, dir);
+    const started = performance.now();
+    const res = await app.request("/api/search?q=needle");
+    const found = (await res.json()) as { id: string; line: string }[];
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(found.map((r) => r.id)).toEqual(expected.reverse());
+    expect(found[0]!.line).toBe("- 09:05 the needle is here 999");
+  },
+  60_000,
+);
+
+test("a note opens by its id; a missing id or a path is refused with a readable error", async () => {
+  writeNote("2026-01-01", "# 2026-01-01\n\n- 09:00 hi\n");
+  const app = createApp(db, dir);
+  const res = await app.request("/api/notes/2026-01-01");
+  expect(res.status).toBe(200);
+  expect(await res.json()).toEqual({ id: "2026-01-01", content: "# 2026-01-01\n\n- 09:00 hi\n" });
+  for (const path of ["/api/notes/2026-01-09", "/api/notes/..%2Fapp.db", "/api/notes/..%5Capp"]) {
+    const refused = await app.request(path);
+    expect(refused.ok).toBe(false);
+    expect(((await refused.json()) as { error: string }).error).toBeTruthy();
+  }
+});
+
+test("opening a note older than 7 days counts it on that day; newer, undated and today's notes don't count", async () => {
+  setSystemTime(new Date(2026, 0, 10, 12, 0));
+  try {
+    for (const id of ["2026-01-01", "2026-01-02", "2026-01-03", "2026-01-10", "Ideas"]) writeNote(id, `# ${id}\n`);
+    const app = createApp(db, dir);
+    await app.request("/api/notes/2026-01-01");
+    expect(db.query("SELECT note_id, local_date FROM events WHERE type = ?").all(EVENT_TYPES.old_opened)).toEqual([
+      { note_id: "2026-01-01", local_date: "2026-01-10" },
+    ]);
+    await app.request("/api/notes/2026-01-02"); // 8 days: old
+    expect(oldOpened()).toBe(2);
+    for (const path of ["/api/notes/2026-01-03", "/api/notes/Ideas", "/api/notes/2026-01-10", "/api/today", "/api/search?q=2026"]) {
+      expect((await app.request(path)).status).toBe(200);
+    }
+    expect(oldOpened()).toBe(2);
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("an old note opened either side of local midnight counts once on each local day", async () => {
+  const savedTz = process.env.TZ;
+  process.env.TZ = "America/Los_Angeles"; // where both opens below fall on the same UTC day
+  try {
+    writeNote("2026-01-01", "# 2026-01-01\n");
+    const app = createApp(db, dir);
+    setSystemTime(new Date(2026, 0, 10, 23, 30));
+    await app.request("/api/notes/2026-01-01");
+    setSystemTime(new Date(2026, 0, 11, 0, 30));
+    await app.request("/api/notes/2026-01-01");
+    expect(db.query("SELECT local_date FROM events WHERE type = ? ORDER BY id").all(EVENT_TYPES.old_opened)).toEqual([
+      { local_date: "2026-01-10" },
+      { local_date: "2026-01-11" },
+    ]);
+  } finally {
+    setSystemTime();
+    if (savedTz === undefined) delete process.env.TZ;
+    else process.env.TZ = savedTz;
+  }
+});
+
+test("an old note still opens when its event can't be recorded, and the failure is logged", async () => {
+  setSystemTime(new Date(2026, 0, 10, 12, 0));
+  writeNote("2026-01-01", "# 2026-01-01\n");
+  const app = createApp(db, dir);
+  db.exec("DROP TABLE events");
+  const logged = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const res = await app.request("/api/notes/2026-01-01");
+    expect(res.status).toBe(200);
+    expect(logged).toHaveBeenCalled();
+  } finally {
+    logged.mockRestore();
+    setSystemTime();
+  }
+});
+
+test("a capture still succeeds when the search index can't be updated, and the failure is logged", async () => {
+  setSystemTime(new Date(2026, 0, 1, 12, 0));
+  const app = createApp(db, dir);
+  db.exec("DROP TABLE note_lines");
+  const logged = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const res = await capture(app, "kept anyway");
+    expect(res.status).toBe(201);
+    expect(readFileSync(join(dir, "notes", "2026-01-01.md"), "utf8")).toContain("kept anyway");
+    expect(countEvents(db)[EVENT_TYPES.captured]).toBe(1);
+    expect(logged).toHaveBeenCalled();
+  } finally {
+    logged.mockRestore();
+    setSystemTime();
   }
 });

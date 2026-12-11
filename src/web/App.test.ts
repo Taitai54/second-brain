@@ -7,7 +7,7 @@ import { act, createElement } from "react";
 import type { Root } from "react-dom/client";
 import type { Database } from "bun:sqlite";
 import { createApp } from "../server/app";
-import { openDb } from "../server/db";
+import { EVENT_TYPES, countEvents, openDb } from "../server/db";
 
 // The home screen wired to the real API: the capture key, the form and the note on screen.
 // A DOM exists only for this file: registered in beforeAll, removed in afterAll.
@@ -54,6 +54,7 @@ afterEach(() => {
 });
 
 const input = () => document.getElementById("capture") as HTMLInputElement;
+const searchBox = () => document.getElementById("search") as HTMLInputElement;
 
 function pressKey(target: EventTarget, key: string): KeyboardEvent {
   const e = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
@@ -63,12 +64,12 @@ function pressKey(target: EventTarget, key: string): KeyboardEvent {
   return e;
 }
 
-function type(value: string) {
+function type(value: string, field = input()) {
   // React tracks the value itself; set it through the native setter so onChange fires.
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
   act(() => {
-    setter.call(input(), value);
-    input().dispatchEvent(new Event("input", { bubbles: true }));
+    setter.call(field, value);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
   });
 }
 
@@ -163,3 +164,203 @@ test("on opening, the screen shows every thought already in today's note on disk
     setSystemTime();
   }
 });
+
+// Serves the screen from an API created now, so notes written since beforeEach are indexed.
+// `intercept` may answer (or hold) a request before it reaches the API.
+function serveFresh(intercept?: (url: string) => Promise<Response | void> | Response | void) {
+  const api = createApp(db, dir);
+  globalThis.fetch = (async (url: string, init?: RequestInit) => (await intercept?.(url)) ?? api.request(url, init)) as typeof fetch;
+}
+
+function writeNotes(notes: Record<string, string>) {
+  mkdirSync(join(dir, "notes"), { recursive: true });
+  for (const [id, content] of Object.entries(notes)) writeFileSync(join(dir, "notes", `${id}.md`), content);
+}
+
+const resultButtons = () => [...container.querySelectorAll("li button")] as HTMLButtonElement[];
+const resultIds = () => resultButtons().map((b) => b.querySelector("strong")!.textContent);
+const resultFor = (id: string) => resultButtons().find((b) => b.querySelector("strong")!.textContent === id)!;
+const heading = () => container.querySelector("h2")?.textContent;
+const alertText = () => container.querySelector('[role="alert"]')?.textContent ?? null;
+const oldOpened = () => countEvents(db)[EVENT_TYPES.old_opened];
+
+async function click(button: HTMLElement) {
+  await act(async () => button.click());
+  await settle();
+}
+
+async function search(value: string) {
+  type(value, searchBox());
+  await settle();
+}
+
+test("search lists each matching note with its line; clicking one brings it into view and counts an old note once", async () => {
+  writeNotes({
+    "2020-01-01": "# 2020-01-01\n\n- 09:00 a kangaroo sighting\n",
+    "Research #1": "# Research #1\n\n- kangaroo facts\n",
+    Budget: "- R&D budget\n",
+    Other: "nothing here\n",
+  });
+  serveFresh();
+  // Record which elements are asked to scroll into view (happy-dom does not scroll).
+  const scrolled: Element[] = [];
+  const realScroll = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = function (this: Element) {
+    scrolled.push(this);
+  };
+
+  try {
+    await search("R&D"); // a query that must be URL-encoded: unencoded, it would search for "R"
+    expect(resultIds()).toEqual(["Budget"]);
+
+    await search("kangaroo");
+    expect(resultButtons().map((b) => b.textContent).sort()).toEqual([
+      "2020-01-01 - 09:00 a kangaroo sighting",
+      "Research #1 - kangaroo facts",
+    ]);
+    expect(oldOpened()).toBe(0); // listing results opens nothing
+
+    await click(resultFor("2020-01-01"));
+    expect(heading()).toBe("2020-01-01");
+    expect(document.activeElement).toBe(container.querySelector("h2"));
+    expect(scrolled).toEqual([container.querySelector("h2")!]); // brought into view above a long result list
+    expect(oldOpened()).toBe(1);
+
+    scrolled.length = 0; // the next open, with a note already open, must ask to scroll again
+    await click(resultFor("Research #1")); // a name that must be URL-encoded
+    expect(heading()).toBe("Research #1");
+    expect(scrolled.includes(container.querySelector("h2")!)).toBe(true);
+    expect(container.querySelector("pre")?.textContent).toBe("# Research #1\n\n- kangaroo facts\n");
+    expect(oldOpened()).toBe(1);
+
+    await click([...container.querySelectorAll("button")].find((b) => b.textContent === "Back to today")!);
+    expect(heading()).not.toBe("Research #1");
+  } finally {
+    Element.prototype.scrollIntoView = realScroll;
+  }
+});
+
+test("a capture closes the open note and joins the results of the search on screen", async () => {
+  writeNotes({ Ideas: "about kumquats\n" });
+  serveFresh();
+  await search("kumquat");
+  await click(resultFor("Ideas"));
+  expect(heading()).toBe("Ideas");
+
+  type("a fresh kumquat thought");
+  await submit();
+  await settle();
+  const today = heading()!;
+  expect(today).not.toBe("Ideas");
+  expect(container.querySelector("pre")?.textContent).toContain("a fresh kumquat thought");
+  expect(resultFor(today).textContent).toEndWith("a fresh kumquat thought");
+});
+
+test("the screen ends on the note clicked last, whatever order the opens answer in", async () => {
+  writeNotes({ A: "apple\n", B: "apricot\n" });
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  serveFresh(async (url) => {
+    if (url === "/api/notes/A") await held; // the first open answers last
+  });
+
+  await search("ap");
+  await act(async () => resultFor("A").click());
+  await click(resultFor("B"));
+  expect(heading()).toBe("B");
+  await act(async () => {
+    release();
+    await held;
+  });
+  await settle();
+  expect(heading()).toBe("B");
+});
+
+test("a search with no match clears the previous results and says so", async () => {
+  writeNotes({ A: "apple\n" });
+  serveFresh();
+  await search("apple");
+  expect(resultIds()).toEqual(["A"]);
+  await search("zzz-nothing");
+  expect(resultButtons()).toHaveLength(0);
+  expect(container.textContent).toContain("zzz-nothing");
+});
+
+test("n typed inside the search box is text, not the capture key", () => {
+  expect(pressKey(searchBox(), "n").defaultPrevented).toBe(false);
+});
+
+test("the screen ends on the latest query's results, whatever order the answers arrive in", async () => {
+  writeNotes({ A: "apple\n", B: "apricot\n" });
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  serveFresh(async (url) => {
+    if (url.endsWith("q=app")) await held; // the first query answers last
+  });
+
+  await search("apricot");
+  expect(resultIds()).toEqual(["B"]);
+  await search("app"); // held: until it answers, the screen shows no results that belong to another query
+  expect(resultButtons()).toHaveLength(0);
+  await search("apr");
+  expect(resultIds()).toEqual(["B"]);
+  await act(async () => {
+    release();
+    await held;
+  });
+  await settle();
+  expect(resultIds()).toEqual(["B"]);
+});
+
+test("a failed search replaces the previous results with its error; the next good search clears it", async () => {
+  writeNotes({ A: "apple\n", B: "apricot\n" });
+  const message = "Distinctive search failure.";
+  serveFresh((url) => (url.endsWith("q=broken") ? Response.json({ error: message }, { status: 500 }) : undefined));
+
+  await search("apple");
+  expect(resultIds()).toEqual(["A"]);
+  await search("broken");
+  expect(resultButtons()).toHaveLength(0);
+  expect(alertText()).toContain(message);
+  await search("apricot");
+  expect(resultIds()).toEqual(["B"]);
+  expect(alertText()).toBeNull();
+});
+
+test("a note that can't be opened shows the server's error", async () => {
+  writeNotes({ Ideas: "an idea\n" });
+  const message = "Distinctive open failure.";
+  serveFresh((url) => (url.startsWith("/api/notes/") ? Response.json({ error: message }, { status: 404 }) : undefined));
+  await search("idea");
+  await click(resultFor("Ideas"));
+  expect(alertText()).toBe(message);
+});
+
+test(
+  "with 1,000 notes, typing a word shows every note containing it, with its line, within half a second",
+  async () => {
+    const expected: string[] = [];
+    const notes: Record<string, string> = {};
+    for (let i = 0; i < 1000; i++) {
+      const id = `note-${String(i).padStart(4, "0")}`;
+      const lines = Array.from({ length: 20 }, (_, j) => `- 09:${String(j).padStart(2, "0")} filler ${i} ${j}`);
+      if (i % 37 === 0) {
+        lines[5] = `- 09:05 the needle ${i}`;
+        expected.push(`${id} - 09:05 the needle ${i}`);
+      }
+      notes[id] = `# ${id}\n\n${lines.join("\n")}\n`;
+    }
+    writeNotes(notes);
+    serveFresh();
+
+    const started = performance.now();
+    type("needle", searchBox());
+    while (resultButtons().length === 0 && performance.now() - started < 2000) await settle();
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(resultButtons().map((b) => b.textContent).sort()).toEqual(expected.sort());
+
+    await search("no-note-has-this");
+    expect(resultButtons()).toHaveLength(0);
+  },
+  60_000,
+);

@@ -22,15 +22,15 @@ function withDb(run: (db: ReturnType<typeof openDb>, dir: string) => Promise<voi
 test(
   "each day's row and both summary lines count the events in the 14 days ending today",
   withDb((db) => {
-    const on = (type: EventType, localDate: string) => recordEvent(db, type, { noteId: localDate, localDate });
+    const on = (type: EventType, localDate: string, noteId = localDate) => recordEvent(db, type, { noteId, localDate });
     on(EVENT_TYPES.captured, "2025-12-18"); // the 15th day back: outside the window
     on(EVENT_TYPES.captured, "2025-12-19"); // the oldest day shown
     on(EVENT_TYPES.captured, "2025-12-25");
     on(EVENT_TYPES.captured, "2025-12-25");
     on(EVENT_TYPES.old_opened, "2025-12-25");
     on(EVENT_TYPES.captured, "2026-01-01");
-    on(EVENT_TYPES.old_opened, "2026-01-01");
-    on(EVENT_TYPES.old_opened, "2026-01-01");
+    on(EVENT_TYPES.old_opened, "2026-01-01", "2025-11-01");
+    on(EVENT_TYPES.old_opened, "2026-01-01", "2025-11-02"); // two old notes: an old note counts once a day
 
     const lines = renderStats(db, new Date(2026, 0, 1, 12, 0)).split("\n");
     expect(lines).toHaveLength(17);

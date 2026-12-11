@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import type { DailyNote } from "../server/notes";
+import type { DailyNote, Note } from "../server/notes";
 import { opensCapture } from "./capture-key";
 
 async function errorFrom(res: Response): Promise<string> {
@@ -7,13 +7,27 @@ async function errorFrom(res: Response): Promise<string> {
   return typeof body?.error === "string" ? body.error : `Request failed (${res.status}).`;
 }
 
-// The home screen: today's daily note with the capture box. Press `n` to capture, Enter to save.
+type SearchResult = { id: string; line: string };
+// The answer to one query: its results, or why the search failed.
+type Found = { q: string } & ({ results: SearchResult[] } | { error: string });
+
+const fullWidth = { display: "block", width: "100%", boxSizing: "border-box", padding: "0.5rem", marginTop: "0.25rem" } as const;
+const noteText = { whiteSpace: "pre-wrap", overflowWrap: "anywhere", fontFamily: "inherit" } as const;
+
+// The home screen: the capture box, search, and today's daily note or the note opened from a result.
+// Press `n` to capture, Enter to save.
 export function App() {
   const [note, setNote] = useState<DailyNote | null>(null);
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const [query, setQuery] = useState("");
+  const [found, setFound] = useState<Found | null>(null);
+  const [open, setOpen] = useState<Note | null>(null);
+  const openHeading = useRef<HTMLHeadingElement>(null);
+  // Each open takes a number; only the latest one's answer reaches the screen.
+  const openSeq = useRef(0);
 
   useEffect(() => {
     fetch("/api/today")
@@ -53,12 +67,59 @@ export function App() {
       setNote((await res.json()) as DailyNote);
       setText("");
       setError(null);
+      openSeq.current++;
+      setOpen(null); // show today's note, where the thought went
     } catch (err) {
       setError(`Could not save: ${err instanceof Error ? err.message : err}`);
     } finally {
       setSaving(false);
     }
   }
+
+  // Search runs for each query, and again when today's note changes, so a capture that matches
+  // shows up in the results. Only the latest run's answer is kept.
+  useEffect(() => {
+    const q = query.trim();
+    if (q === "") return;
+    let latest = true;
+    fetch(`/api/search?q=${encodeURIComponent(q)}`)
+      .then(async (res) => {
+        if (!res.ok) throw new Error(await errorFrom(res));
+        const results = (await res.json()) as SearchResult[];
+        if (latest) setFound({ q, results });
+      })
+      .catch((e: unknown) => {
+        if (latest) setFound({ q, error: `Could not search: ${e instanceof Error ? e.message : e}` });
+      });
+    return () => {
+      latest = false;
+    };
+  }, [query, note]);
+
+  // An opened note can be far below a long result list: bring it to the top of the view, with focus.
+  useEffect(() => {
+    if (!open) return;
+    openHeading.current?.focus({ preventScroll: true });
+    openHeading.current?.scrollIntoView({ block: "start" });
+  }, [open]);
+
+  async function openNote(id: string) {
+    const seq = ++openSeq.current;
+    try {
+      const res = await fetch(`/api/notes/${encodeURIComponent(id)}`);
+      if (!res.ok) throw new Error(await errorFrom(res));
+      const opened = (await res.json()) as Note;
+      if (seq === openSeq.current) {
+        setOpen(opened);
+        setError(null);
+      }
+    } catch (err) {
+      if (seq === openSeq.current) setError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  // Only the current query's own answer is shown; until it arrives, nothing is.
+  const shown = found !== null && found.q === query.trim() ? found : null;
 
   return (
     <main style={{ fontFamily: "system-ui, sans-serif", maxWidth: 640, margin: "2rem auto", padding: "0 1rem" }}>
@@ -72,17 +133,53 @@ export function App() {
           readOnly={saving} // one thought per save: nothing typed mid-save can join the submitted text
           placeholder="Press n to capture, Enter to save"
           autoComplete="off"
-          style={{ display: "block", width: "100%", boxSizing: "border-box", padding: "0.5rem", marginTop: "0.25rem" }}
+          style={fullWidth}
         />
       </form>
+      <div style={{ marginTop: "1rem" }}>
+        <label htmlFor="search">Search</label>
+        <input id="search" type="search" value={query} onChange={(e) => setQuery(e.target.value)} autoComplete="off" style={fullWidth} />
+      </div>
       {error && <p role="alert" style={{ color: "#b00020", overflowWrap: "anywhere" }}>{error}</p>}
-      {note && (
+      {shown &&
+        ("error" in shown ? (
+          <p role="alert" style={{ color: "#b00020", overflowWrap: "anywhere" }}>{shown.error}</p>
+        ) : shown.results.length === 0 ? (
+          <p>No notes contain “{shown.q}”.</p>
+        ) : (
+          <ul style={{ listStyle: "none", padding: 0 }}>
+            {shown.results.map((r) => (
+              <li key={r.id}>
+                <button type="button" onClick={() => void openNote(r.id)} style={{ ...fullWidth, textAlign: "left", overflowWrap: "anywhere" }}>
+                  <strong>{r.id}</strong> {r.line}
+                </button>
+              </li>
+            ))}
+          </ul>
+        ))}
+      {open ? (
+        <section>
+          <h2 ref={openHeading} tabIndex={-1}>
+            {open.id}
+          </h2>
+          <pre style={noteText}>{open.content}</pre>
+          <button
+            type="button"
+            onClick={() => {
+              openSeq.current++;
+              setOpen(null);
+            }}
+          >
+            Back to today
+          </button>
+        </section>
+      ) : note && (
         <section>
           <h2>{note.date}</h2>
           {note.content === "" ? (
             <p>Nothing captured today yet.</p>
           ) : (
-            <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", fontFamily: "inherit" }}>{note.content}</pre>
+            <pre style={noteText}>{note.content}</pre>
           )}
         </section>
       )}

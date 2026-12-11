@@ -1,10 +1,12 @@
 import { Hono } from "hono";
 import type { Database } from "bun:sqlite";
-import { EVENT_TYPES, countEvents, recordEvent } from "./db";
-import { appendCapture, readDailyNote, type DailyNote } from "./notes";
+import { EVENT_TYPES, countEvents, indexNote, rebuildNoteIndex, recordEvent, searchNotes } from "./db";
+import { appendCapture, isOld, listNotes, localDate, noteCreatedDate, readDailyNote, readNote, type DailyNote } from "./notes";
 
 // The API. Every route the UI calls lives under /api. /health answers once the app can serve.
+// Creating it rebuilds the search index from the note files, so edits made while it was stopped are found.
 export function createApp(db: Database, dataDir: string): Hono {
+  rebuildNoteIndex(db, listNotes(dataDir));
   const app = new Hono();
   app.get("/health", (c) => c.text("ok"));
   app.get("/api/events/count", (c) => c.json(countEvents(db)));
@@ -26,7 +28,35 @@ export function createApp(db: Database, dataDir: string): Hono {
     } catch (e) {
       console.error(`${EVENT_TYPES.captured} event not recorded`, e);
     }
+    try {
+      indexNote(db, note.date, note.content);
+    } catch (e) {
+      console.error("search index not updated", e);
+    }
     return c.json(note, 201);
+  });
+  app.get("/api/search", (c) => c.json(searchNotes(db, c.req.query("q") ?? "")));
+  // Opening a note. The only route that records an open: opening an old note counts toward old_opened.
+  app.get("/api/notes/:id", (c) => {
+    const id = c.req.param("id");
+    let note;
+    try {
+      note = readNote(dataDir, id);
+    } catch (e) {
+      console.error("note read failed", e);
+      return c.json({ error: `Could not open the note: ${e instanceof Error ? e.message : e}` }, 500);
+    }
+    if (note === null) return c.json({ error: `No note named ${id}.` }, 404);
+    const today = localDate(new Date());
+    const created = noteCreatedDate(note.id);
+    if (created !== null && isOld(created, today)) {
+      try {
+        recordEvent(db, EVENT_TYPES.old_opened, { noteId: note.id, localDate: today });
+      } catch (e) {
+        console.error(`${EVENT_TYPES.old_opened} event not recorded`, e);
+      }
+    }
+    return c.json(note);
   });
   return app;
 }
