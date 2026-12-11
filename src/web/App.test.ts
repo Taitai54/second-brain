@@ -1,6 +1,6 @@
-import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { act, createElement } from "react";
@@ -131,4 +131,17 @@ test("the box can't be edited while a capture saves, so the next thought saves o
   await submit();
   const lines = container.querySelector("pre")!.textContent!.split("\n").filter((l) => l.startsWith("- "));
   expect(lines.map((l) => l.slice(8))).toEqual(["first thought", "second thought"]);
+});
+
+test("a capture that can't be written shows the server's message and keeps the typed text", async () => {
+  writeFileSync(join(dir, "notes"), ""); // a file where the notes folder should be: the write fails
+  const logged = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    type("keep me");
+    await submit();
+    expect(container.querySelector('[role="alert"]')?.textContent).toStartWith("Could not save the capture:");
+    expect(input().value).toBe("keep me");
+  } finally {
+    logged.mockRestore();
+  }
 });

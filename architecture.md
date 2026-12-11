@@ -42,8 +42,8 @@ date        captured  old_opened
 2026-10-30  0         0
 ...
 2026-11-12  3         1
-captured    total=<n> avg_per_day=<x.x> days_with_any=<d>/14
-old_opened  total=<n> days_with_any=<d>/14
+captured total=<n> avg_per_day=<x.x> days_with_any=<d>/14
+old_opened total=<n> days_with_any=<d>/14
 ```
 With no data (or no database file yet), it prints 14 zero rows and zero totals, and exits 0.
 
