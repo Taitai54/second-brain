@@ -3,11 +3,11 @@ name: archon-cli
 description: |
   Drive Archon through its CLI: run AI workflows on a repo, watch and answer the runs
   that need a decision, drive the SDLC pack's queues (intake, build queue, merge queue,
-  discoveries), set up Archon or change its config, and author and validate workflows.
+  discoveries), set up, update or configure Archon, and author and validate workflows.
   Use when the user says "use archon", "run archon", "archon workflow", "fix issue #N
   with archon", "have archon review this PR", "what's running / check run <id>",
   "approve/reject/answer/cancel/resume that run", "run the build queue", "drain
-  discoveries", "set up archon", "configure archon", "change my archon config",
+  discoveries", "set up archon", "update archon", "configure archon", "change my archon config",
   "create a workflow", "author a workflow", or asks how to write a better Archon prompt.
   NOT for: doing the coding work yourself. Archon delegates it to isolated runs.
 argument-hint: "[workflow | run-id | intent]"
@@ -26,10 +26,12 @@ Route by intent:
 |---|---|
 | Run a workflow on real work | `operate/running.md` |
 | Inspect, answer, cancel or resume runs | `operate/managing-runs.md` |
+| Set up or run the software factory (the recommended factory pack, `dynamous-community/archon-software-factory`) | its README's setup guide (https://github.com/dynamous-community/archon-software-factory), then the pack's own skill (`setup/setup-and-config.md`, "Install the skills") |
 | Set up the SDLC pack on a project | the pack README's setup guide (see `operate/queues.md`, "Setting up the pack"), then `operate/queues.md` |
 | Drive the SDLC pack's queues | `operate/queues.md` |
 | Find out why a run failed or hangs | `operate/troubleshooting.md` |
 | Set up Archon or change config | `setup/setup-and-config.md` |
+| Update Archon to a new release | `setup/setup-and-config.md`, "Update Archon" |
 | Author or change a workflow | `authoring/authoring-workflows.md` (then `node-reference.md` and `variables.md` in the same folder) |
 | Improve a node prompt or a run message | `authoring/prompting-mistakes.md` |
 
@@ -63,13 +65,15 @@ Route by intent:
    archon workflow attention --watch --json        # this project; add --all for the install
    ```
 
-   Its `needs` field says what a line asks of you: `answer` for an `attention` line that
-   wants a decision, `look` for a `terminal` line (a run failed or completed with
-   `outcome: "failed"`), and `nothing` for a `resolved` line, which only tells you an
-   ask you were shown has closed, so stop working on it. A run that completes otherwise writes no line unless you add
+   Act on each line's `needs` field, not its `type`: `answer` means a decision waits
+   for you; `look` means something went wrong that no question describes (a run
+   failed or lost its owner, hit a usage limit, stopped, was refused at start, or the
+   stream itself degraded or errored), so read the run; `nothing` means no action,
+   and a `resolved` line with it tells you an ask you were shown has closed, so stop
+   working on it. A run that completes otherwise writes no line unless you add
    `--notices`, which also writes the `needs: "nothing"` lines for runs that completed,
-   were cancelled or resumed. Or check `archon workflow runs --json`, or block on one run
-   with `archon workflow wait <run-id> --json`. Act on the line, then keep reading.
+   were cancelled or resumed, and the notices runs emit. Or check `archon workflow runs
+   --json`, or block on one run with `archon workflow wait <run-id> --json`. Act on the line, then keep reading.
 5. **Answer deliberately.** Read the item's question, its recommendation and the
    evidence it links. Answer with a reason, detached:
    `archon workflow respond <run-id> <decision> "<reason>" --detach`.
@@ -111,8 +115,10 @@ Route by intent:
   that project; add `--all` for the whole install. For a git project, run from the
   repo root. Register a non-git folder with `workflow run --folder`. A full run ID
   works from any directory.
-- Attention items are paused runs. A running run stuck on a stalled tool call is
-  not an item: `workflow wait <run-id>` and `workflow status` show it.
+- Attention items are more than paused runs. A run waiting for an answer is an
+  item with `needs: "answer"`; a failed, stopped or ownerless run, a stalled turn, a
+  usage limit or a refused start is an item with `needs: "look"`. Only the first kind
+  takes `respond` or `answer`.
 - `workflow status` and `workflow runs` set `scopeFallback: true` in JSON when an
   unregistered project produced an install-wide result.
 - Prefer `--json` whenever you will parse output.
