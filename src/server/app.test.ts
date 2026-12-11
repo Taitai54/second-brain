@@ -261,3 +261,32 @@ test("a capture still succeeds when the search index can't be updated, and the f
     setSystemTime();
   }
 });
+
+test("resurface returns 3 old notes seeded by local date, stable across restarts and changing next day with 6+ old notes", async () => {
+  for (let d = 1; d <= 6; d++) {
+    const id = `2026-01-0${d}`;
+    writeNote(id, `# ${id}\n\n- 09:00 old note ${d}\n`);
+  }
+  writeNote("2026-02-09", "# 2026-02-09\n\n- 09:00 too recent\n");
+
+  setSystemTime(new Date(2026, 1, 10, 12, 0));
+  try {
+    const app1 = createApp(db, dir);
+    const r1 = (await (await app1.request("/api/resurface")).json()) as { date: string; totalOld: number; notes: { id: string }[] };
+    expect(r1.date).toBe("2026-02-10");
+    expect(r1.totalOld).toBe(6);
+    expect(r1.notes).toHaveLength(3);
+    expect(r1.notes.every((n) => n.id !== "2026-02-09")).toBe(true);
+
+    const app2 = createApp(db, dir);
+    const r2 = (await (await app2.request("/api/resurface")).json()) as { notes: { id: string }[] };
+    expect(r2.notes.map((n) => n.id)).toEqual(r1.notes.map((n) => n.id));
+
+    setSystemTime(new Date(2026, 1, 11, 12, 0));
+    const r3 = (await (await app2.request("/api/resurface")).json()) as { notes: { id: string }[] };
+    expect(r3.notes).toHaveLength(3);
+    expect(r3.notes.map((n) => n.id).sort()).not.toEqual(r1.notes.map((n) => n.id).sort());
+  } finally {
+    setSystemTime();
+  }
+});

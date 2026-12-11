@@ -8,6 +8,8 @@ async function errorFrom(res: Response): Promise<string> {
 }
 
 type SearchResult = { id: string; line: string };
+type ResurfacedItem = { id: string; created: string; preview: string; source?: "local" | "notion"; url?: string };
+type ResurfacedResponse = { date: string; totalOld: number; notes: ResurfacedItem[] };
 // The answer to one query: its results, or why the search failed.
 type Found = { q: string } & ({ results: SearchResult[] } | { error: string });
 
@@ -25,6 +27,7 @@ export function App() {
   const [query, setQuery] = useState("");
   const [found, setFound] = useState<Found | null>(null);
   const [open, setOpen] = useState<Note | null>(null);
+  const [resurfaced, setResurfaced] = useState<ResurfacedResponse | null>(null);
   const openHeading = useRef<HTMLHeadingElement>(null);
   // Each open takes a number; only the latest one's answer reaches the screen.
   const openSeq = useRef(0);
@@ -37,6 +40,12 @@ export function App() {
         setNote((current) => current ?? loaded); // a capture that answered first is newer
       })
       .catch((e: unknown) => setError(`Could not load today's note: ${e instanceof Error ? e.message : e}`));
+    fetch("/api/resurface")
+      .then(async (res) => {
+        if (!res.ok) throw new Error(await errorFrom(res));
+        setResurfaced((await res.json()) as ResurfacedResponse);
+      })
+      .catch((e: unknown) => setError(`Could not load resurfaced notes: ${e instanceof Error ? e.message : e}`));
   }, []);
 
   useEffect(() => {
@@ -180,6 +189,36 @@ export function App() {
             <p>Nothing captured today yet.</p>
           ) : (
             <pre style={noteText}>{note.content}</pre>
+          )}
+        </section>
+      )}
+      {!open && resurfaced && (
+        <section aria-label="Resurfaced notes" style={{ marginTop: "1.5rem", borderTop: "1px solid #ddd", paddingTop: "1rem" }}>
+          <h2>Resurfaced</h2>
+          {resurfaced.notes.length === 0 ? (
+            <p>No notes older than 7 days to resurface yet.</p>
+          ) : (
+            <>
+              {resurfaced.notes.length < 3 && (
+                <p>
+                  Showing {resurfaced.notes.length} of 3 ({resurfaced.totalOld} {resurfaced.totalOld === 1 ? "note" : "notes"} older than 7 days so far).
+                </p>
+              )}
+              <div role="list" style={{ display: "flex", flexDirection: "column", gap: "0.25rem" }}>
+                {resurfaced.notes.map((r) => (
+                  <div key={r.id} role="listitem">
+                    <button
+                      type="button"
+                      data-resurfaced-id={r.id}
+                      onClick={() => void openNote(r.id)}
+                      style={{ ...fullWidth, textAlign: "left", overflowWrap: "anywhere" }}
+                    >
+                      <strong>{r.id}</strong> {r.preview}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </>
           )}
         </section>
       )}

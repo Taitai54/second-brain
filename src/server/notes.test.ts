@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:te
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { appendCapture, isOld, listNoteIds, noteCreatedDate, readDailyNote, readNote } from "./notes";
+import { appendCapture, isOld, listNoteIds, noteCreatedDate, notePreview, pickResurfaced, readDailyNote, readNote } from "./notes";
 
 // A zone where 23:30 local on Jan 1 is already Jan 2 in UTC, so a UTC date would fail these tests.
 let savedTz: string | undefined;
@@ -112,4 +112,25 @@ test("a note is old when created more than 7 calendar days before the day it is 
   // And the fall-back one (2026-11-01 has 25 hours).
   expect(isOld("2026-10-31", "2026-11-08")).toBe(true);
   expect(isOld("2026-11-01", "2026-11-08")).toBe(false);
+});
+
+test("pickResurfaced returns up to 3 notes, stays identical on the same day, and changes next day with >= 6 notes", () => {
+  const six = ["2026-01-01", "2026-01-02", "2026-01-03", "2026-01-04", "2026-01-05", "2026-01-06"].map((id) => ({ id }));
+  const day1a = pickResurfaced(six, "2026-02-01", 3).map((x) => x.id);
+  const day1b = pickResurfaced([...six].reverse(), "2026-02-01", 3).map((x) => x.id);
+  expect(day1a).toHaveLength(3);
+  expect(day1a).toEqual(day1b);
+
+  for (let d = 1; d <= 20; d++) {
+    const today = `2026-02-${String(d).padStart(2, "0")}`;
+    const tomorrow = `2026-02-${String(d + 1).padStart(2, "0")}`;
+    const a = pickResurfaced(six, today, 3).map((x) => x.id).sort();
+    const b = pickResurfaced(six, tomorrow, 3).map((x) => x.id).sort();
+    expect(a).not.toEqual(b);
+  }
+
+  expect(pickResurfaced(six.slice(0, 2), "2026-02-01", 3)).toHaveLength(2);
+  expect(pickResurfaced([], "2026-02-01", 3)).toEqual([]);
+  expect(notePreview("# 2026-01-01\n\n- 09:00 first thought\n- 10:00 second\n")).toBe("- 09:00 first thought");
+  expect(notePreview("# Empty Note\n")).toBe("# Empty Note");
 });

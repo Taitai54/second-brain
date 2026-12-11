@@ -89,3 +89,78 @@ export function isOld(created: string, today: string): boolean {
   const [y, m, d] = today.split("-").map(Number) as [number, number, number];
   return created < localDate(new Date(y, m - 1, d - 7));
 }
+
+export type ResurfaceCandidate = {
+  id: string;
+  created: string;
+  preview: string;
+  source?: "local" | "notion";
+  url?: string;
+};
+
+// First meaningful line of a note for resurfaced cards (skips the top `# Title` heading when body exists).
+export function notePreview(content: string): string {
+  const lines = content
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l !== "");
+  const body = lines.find((l) => !l.startsWith("# "));
+  return body ?? lines[0] ?? "";
+}
+
+function hashSeed(input: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function seededShuffle<T>(items: readonly T[], seedText: string): T[] {
+  const arr = [...items];
+  let state = hashSeed(seedText) || 1;
+  const next = () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(next() * (i + 1));
+    [arr[i], arr[j]] = [arr[j]!, arr[i]!];
+  }
+  return arr;
+}
+
+function calendarDayNumber(date: string): number {
+  const [y, m, d] = date.split("-").map(Number) as [number, number, number];
+  return Math.floor(Date.UTC(y, m - 1, d) / 86_400_000);
+}
+
+function sameIdSet(a: readonly { id: string }[], b: readonly { id: string }[]): boolean {
+  if (a.length !== b.length) return false;
+  const ids = new Set(a.map((x) => x.id));
+  return b.every((x) => ids.has(x.id));
+}
+
+// Deterministic daily resurfacing: picks up to `count` old notes seeded by `today` (YYYY-MM-DD).
+// Stable all day across restarts, and guaranteed to change on consecutive days when >= 2*count old notes exist.
+export function pickResurfaced<T extends { id: string }>(candidates: readonly T[], today: string, count = 3): T[] {
+  const sorted = [...candidates].sort((a, b) => a.id.localeCompare(b.id));
+  if (sorted.length <= count) return sorted;
+  if (sorted.length < count * 2) return seededShuffle(sorted, `resurface:${today}`).slice(0, count);
+
+  const dayNum = calendarDayNumber(today);
+  const pair = Math.floor(dayNum / 2);
+  const perm = seededShuffle(sorted, `resurface-pair:${pair}`);
+  if (dayNum % 2 === 1) {
+    // Disjoint second window of the same pair's permutation -> guaranteed different from yesterday (even day).
+    return perm.slice(count, count * 2);
+  }
+  const pick = perm.slice(0, count);
+  // Guard the rare case where a new pair's first window matches the previous pair's second window.
+  const prevPerm = seededShuffle(sorted, `resurface-pair:${pair - 1}`);
+  const prevPick = prevPerm.slice(count, count * 2);
+  return sameIdSet(pick, prevPick) ? perm.slice(1, count + 1) : pick;
+}

@@ -364,3 +364,31 @@ test(
   },
   60_000,
 );
+
+test("home screen shows 3 resurfaced old notes, says so when fewer exist, and opening one counts old_opened", async () => {
+  setSystemTime(new Date(2026, 1, 10, 12, 0));
+  try {
+    writeNotes({
+      "2026-01-01": "# 2026-01-01\n\n- 09:00 alpha memory\n",
+      "2026-01-02": "# 2026-01-02\n\n- 09:00 beta memory\n",
+    });
+    serveFresh();
+    const { createRoot } = await import("react-dom/client");
+    const { App } = await import("./App");
+    act(() => root.unmount());
+    root = createRoot(container);
+    await act(async () => root.render(createElement(App)));
+    await settle();
+
+    const section = container.querySelector('[aria-label="Resurfaced notes"]')!;
+    expect(section.textContent).toContain("Showing 2 of 3");
+    const btns = [...section.querySelectorAll("button")] as HTMLButtonElement[];
+    expect(btns).toHaveLength(2);
+
+    await click(btns[0]!);
+    expect(oldOpened()).toBe(1);
+    expect(heading()).toBe(btns[0]!.getAttribute("data-resurfaced-id") ?? undefined);
+  } finally {
+    setSystemTime();
+  }
+});
